@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { countResponsesModelTurns, CURRENT_REQUEST_HEADER, packResponsesHistory } from "../history.mjs"
-import { _internal, WindFlowPlugin } from "../index.mjs"
+import { _internal, MinekuaiPlugin } from "../index.mjs"
 
 function conversation(turns) {
   const input = []
@@ -382,10 +382,10 @@ test.each([true, false])("loader 发送请求时遵守 historyPacking=%s", async
       }
       return Response.json({ output: [] })
     }
-    const plugin = await WindFlowPlugin({ client: {} }, { historyPacking })
+    const plugin = await MinekuaiPlugin({ client: {} }, { historyPacking })
     const loader = await plugin.auth.loader(async () => ({ type: "api", key: "sk-test-history" }))
     const input = conversation(21)
-    const response = await loader.fetch("https://boongle-ai.bond/v1/responses", {
+    const response = await loader.fetch("https://ai-api.minekuai.cn/v1/responses", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ input, model: "gpt-6.1-sol" }),

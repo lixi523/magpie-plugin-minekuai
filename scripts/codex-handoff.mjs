@@ -167,8 +167,8 @@ export async function readMagpieOptions(configFile, pluginDirectory) {
   return {}
 }
 
-export async function readHandoffTurnLimit(model, directory, baseUrl = "https://boongle-ai.bond/v1") {
-  const routed = typeof model === "string" ? model.match(/^windflow\/(.+)$/) : null
+export async function readHandoffTurnLimit(model, directory, baseUrl = "https://ai-api.minekuai.cn/v1") {
+  const routed = typeof model === "string" ? model.match(/^minekuai\/(.+)$/) : null
   if (!routed) return undefined
   let accounts
   try { accounts = JSON.parse(await readFile(join(directory, "plugin-auth.json"), "utf8")) } catch { return undefined }
@@ -177,7 +177,7 @@ export async function readHandoffTurnLimit(model, directory, baseUrl = "https://
   const cache = createTurnLimitCache(directory)
   const limits = []
   for (const [id, account] of Object.entries(accounts ?? {})) {
-    if (id !== "windflow" && !id.startsWith("windflow#")) continue
+    if (id !== "minekuai" && !id.startsWith("minekuai#")) continue
     const primary = account?.key ?? account?.access ?? account?.metadata?.apiKey ?? ""
     if (!primary) continue
     const key = marked ? account.metadata?.groupKeys?.[marked[2]] ?? primary : primary
@@ -190,7 +190,7 @@ export async function readHandoffTurnLimit(model, directory, baseUrl = "https://
 export async function runHandoff(event, { mode, project, stateDir, connect = appServer, openThread,
   getTurnLimit = async () => undefined }) {
   if (mode === "off" || event?.hook_event_name !== "Stop" || event.stop_hook_active ||
-      !ID.test(event.session_id ?? "") || typeof event.model !== "string" || !event.model.startsWith("windflow/") ||
+      !ID.test(event.session_id ?? "") || typeof event.model !== "string" || !event.model.startsWith("minekuai/") ||
       typeof event.cwd !== "string" || !isAbsolute(event.cwd) || typeof event.transcript_path !== "string" ||
       !isAbsolute(event.transcript_path)) return {}
   const cwd = await realpath(event.cwd)
@@ -200,13 +200,13 @@ export async function runHandoff(event, { mode, project, stateDir, connect = app
   if (history.provider !== "magpie") return {}
   const limit = await getTurnLimit(event.model)
   if (!isTurnLimit(limit) || limit < 2) {
-    return mode === "preview" ? { systemMessage: `WindFlow会话已有 ${history.count} 个 Codex 用户回合；当前没有可用的轮次上限观察值，没有创建续接会话。` } : {}
+    return mode === "preview" ? { systemMessage: `麦块云会话已有 ${history.count} 个 Codex 用户回合；当前没有可用的轮次上限观察值，没有创建续接会话。` } : {}
   }
   // The handoff's own first round must not immediately trigger another handoff.
   const threshold = Math.max(2, limit - 5)
   if (history.count < threshold) return {}
   if (mode === "preview") {
-    return { systemMessage: `WindFlow会话已有 ${history.count} 个 Codex 用户回合；已观察上限 ${limit}，续接阈值 ${threshold}。自动续接预览，没有创建会话。` }
+    return { systemMessage: `麦块云会话已有 ${history.count} 个 Codex 用户回合；已观察上限 ${limit}，续接阈值 ${threshold}。自动续接预览，没有创建会话。` }
   }
   if (mode !== "auto") return {}
 
@@ -223,7 +223,7 @@ export async function runHandoff(event, { mode, project, stateDir, connect = app
   let newId
   let nameSet = false
   try {
-    await server.call("initialize", { clientInfo: { name: "windflow-handoff", version: "1.0.0" } })
+    await server.call("initialize", { clientInfo: { name: "minekuai-handoff", version: "1.0.0" } })
     server.notify("initialized")
     await mkdir(stateDir, { recursive: true, mode: 0o700 })
     try {
@@ -251,12 +251,12 @@ export async function runHandoff(event, { mode, project, stateDir, connect = app
       throw new Error("新会话的交接回复未完成")
     }
     try {
-      await server.call("thread/name/set", { threadId: newId, name: `WindFlow续接 · ${titleTime.format(createdAt)}` })
+      await server.call("thread/name/set", { threadId: newId, name: `麦块云续接 · ${titleTime.format(createdAt)}` })
       nameSet = true
     } catch {}
   } catch (error) {
     const hint = newId ? ` 新会话 ID：${newId}。` : ""
-    return { systemMessage: `WindFlow自动续接未完成：${error.code || error.message}。${hint}` }
+    return { systemMessage: `麦块云自动续接未完成：${error.code || error.message}。${hint}` }
   } finally {
     server.close()
     await marker?.close()
@@ -271,7 +271,7 @@ export async function runHandoff(event, { mode, project, stateDir, connect = app
       navigation = `未能打开 Codex 桌面端。${manual}`
     }
   }
-  return { systemMessage: `已创建WindFlow续接会话：${newId}。${nameSet ? "" : "未能写入创建时间标题。"}${navigation}` }
+  return { systemMessage: `已创建麦块云续接会话：${newId}。${nameSet ? "" : "未能写入创建时间标题。"}${navigation}` }
 }
 
 async function main() {
@@ -284,7 +284,7 @@ async function main() {
       throw new Error("参数应为 off，或 magpie/preview/auto 加 --all-projects 或项目绝对路径，可追加 --no-open")
     }
     let openThread = options.includes("--no-open") ? undefined : openDesktopThread
-    const configFile = process.env.WINDFLOW_MAGPIE_PLUGINS_FILE || join(homedir(), ".config", "magpie", "plugins.json")
+    const configFile = process.env.MINEKUAI_MAGPIE_PLUGINS_FILE || join(homedir(), ".config", "magpie", "plugins.json")
     const pluginDirectory = fileURLToPath(new URL("../", import.meta.url))
     let settings = {}
     if (mode === "magpie") {
@@ -303,12 +303,12 @@ async function main() {
       chunks.push(chunk)
     }
     const event = JSON.parse(Buffer.concat(chunks).toString("utf8"))
-    const stateDir = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "windflow-handoff")
+    const stateDir = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "minekuai-handoff")
     console.log(JSON.stringify(await runHandoff(event, { mode, project, stateDir, openThread,
       getTurnLimit: model => readHandoffTurnLimit(model, dirname(configFile), settings.baseUrl),
     })))
   } catch (error) {
-    console.log(JSON.stringify({ systemMessage: `WindFlow自动续接未运行：${error.code || "请检查钩子输入和项目路径"}。` }))
+    console.log(JSON.stringify({ systemMessage: `麦块云自动续接未运行：${error.code || "请检查钩子输入和项目路径"}。` }))
   }
 }
 

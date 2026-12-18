@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { WindFlowPlugin } from "../index.mjs"
+import { MinekuaiPlugin } from "../index.mjs"
 import { inspectStreamTurnLimit } from "../stream-limits.mjs"
 
-const url = "https://boongle-ai.bond/v1/responses"
+const url = "https://ai-api.minekuai.cn/v1/responses"
 const created = 'event: response.created\ndata: {"type":"response.created","response":{"output":[]}}\n\n'
 const failed = 'event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed","error":{"type":"upstream_error","message":"Upstream access forbidden"}}}\n\n'
 const done = 'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n'
@@ -21,7 +21,7 @@ async function run(options, transport, check) {
     return transport(calls, input, init)
   }
   try {
-    const plugin = await WindFlowPlugin({ client: {} }, { historyPacking: false, ...options })
+    const plugin = await MinekuaiPlugin({ client: {} }, { historyPacking: false, ...options })
     const loader = await plugin.auth.loader(async () => ({ type: "api", key: "sk-test-recovery" }))
     const send = (extra = {}, init = {}) => loader.fetch(url, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: "gpt-6.1-sol", input: [{ role: "user", content: "task" }], stream: true, ...extra }), ...init })

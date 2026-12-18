@@ -3,12 +3,12 @@ import { expect, test } from "bun:test"
 test("真实接口探针遵守四次调用预算并验证修复前后与 SSE 契约", async () => {
   const originalFetch = globalThis.fetch
   const originalLog = console.log
-  const key = process.env.WINDFLOW_API_KEY
-  const entry = process.env.WINDFLOW_PLUGIN_ENTRY
+  const key = process.env.MINEKUAI_API_KEY
+  const entry = process.env.MINEKUAI_PLUGIN_ENTRY
   const reports = []
   const requests = []
-  process.env.WINDFLOW_API_KEY = "sk-probe-fixture"
-  delete process.env.WINDFLOW_PLUGIN_ENTRY
+  process.env.MINEKUAI_API_KEY = "sk-probe-fixture"
+  delete process.env.MINEKUAI_PLUGIN_ENTRY
   console.log = line => reports.push(JSON.parse(line))
   globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body)
@@ -48,9 +48,9 @@ test("真实接口探针遵守四次调用预算并验证修复前后与 SSE 契
   } finally {
     globalThis.fetch = originalFetch
     console.log = originalLog
-    if (key === undefined) delete process.env.WINDFLOW_API_KEY
-    else process.env.WINDFLOW_API_KEY = key
-    if (entry === undefined) delete process.env.WINDFLOW_PLUGIN_ENTRY
-    else process.env.WINDFLOW_PLUGIN_ENTRY = entry
+    if (key === undefined) delete process.env.MINEKUAI_API_KEY
+    else process.env.MINEKUAI_API_KEY = key
+    if (entry === undefined) delete process.env.MINEKUAI_PLUGIN_ENTRY
+    else process.env.MINEKUAI_PLUGIN_ENTRY = entry
   }
 })

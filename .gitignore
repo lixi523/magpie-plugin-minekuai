@@ -4,11 +4,12 @@ node_modules/
 !.env.example
 *.log
 .DS_Store
+*.tmp
 
 # Plugin runtime cache
-/windflow-groups.json
-/windflow-turn-limits.json
-/windflow-turn-limits.json.*.tmp
+/minekuai-turn-limits.json
+/minekuai-turn-limits.json.*.tmp
+/minekuai-tool-probes.json
 
 # Local scratch files and investigation notes (not part of the plugin)
 /.deja/

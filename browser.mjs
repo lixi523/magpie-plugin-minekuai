@@ -1,13 +1,10 @@
 // 浏览器登录：起一个带调试端口的 Chrome/Edge，用 CDP 读页面里的会话令牌。
 //
-// 为什么不用邮箱密码直接登录：WindFlow面板的登录被 Cloudflare Turnstile 强制守着，
-// 程序化提交会被拒（POST /api/v1/auth/login 返回
-// "turnstile verification failed"）。真人用自己的浏览器点一下就绕开了。
-//
+// 麦块云登录页由用户在浏览器里正常操作（含验证码、短信等），程序化提交容易失效。
 // 做法与社区插件（opencode-agnes-auth 等）一致：
 //   1. 每次用全新的临时 user-data-dir 起一个浏览器窗口，打开登录页；
 //   2. 用户在窗口里正常登录；
-//   3. 插件轮询页面里的 localStorage，拿到 auth_token / refresh_token；
+//   3. 插件轮询页面里的 localStorage，读取 aivideo-auth 里的会话令牌；
 //   4. 关掉浏览器，把令牌交给 magpie。
 //
 // 不复用旧 profile，避免添加账号时直接接收上次的令牌；关闭时清理本次目录。
@@ -44,19 +41,19 @@ export function browserArgs(profile, port, url) {
 }
 
 export function browserProfileDir(env = process.env, platform = process.platform) {
-  if (env.WINDFLOW_PROFILE) return env.WINDFLOW_PROFILE
+  if (env.MINEKUAI_PROFILE) return env.MINEKUAI_PROFILE
   if (platform === "win32") {
-    return join(env.LOCALAPPDATA || env.APPDATA || tmpdir(), "magpie", "windflow-browser")
+    return join(env.LOCALAPPDATA || env.APPDATA || tmpdir(), "magpie", "minekuai-browser")
   }
   return join(
     env.XDG_CONFIG_HOME || join(env.HOME || tmpdir(), ".config"),
     "magpie",
-    "windflow-browser",
+    "minekuai-browser",
   )
 }
 
 export function findBrowser(platform = process.platform, env = process.env) {
-  if (env.WINDFLOW_BROWSER && existsSync(env.WINDFLOW_BROWSER)) return env.WINDFLOW_BROWSER
+  if (env.MINEKUAI_BROWSER && existsSync(env.MINEKUAI_BROWSER)) return env.MINEKUAI_BROWSER
   const home = env.HOME || ""
   const candidates =
     platform === "darwin"
@@ -87,7 +84,7 @@ export function findBrowser(platform = process.platform, env = process.env) {
 }
 
 export function browserUnavailableMessage() {
-  return "未检测到本机安装的 Chrome 或 Edge。服务器/Docker 用户请选择「WindFlow 网页令牌」或运行 `magpie plugin login windflow 3`，粘贴已登录 boongle-ai.bond 的浏览器中 localStorage.auth_token / refresh_token。WINDFLOW_BROWSER 只能指向运行 Magpie 的这台机器上已安装的浏览器。"
+  return "未检测到本机安装的 Chrome 或 Edge。服务器/Docker 用户请选择「麦块云网页令牌」或运行 `magpie plugin login minekuai 3`，粘贴已登录 minekuai.cn 的浏览器中 localStorage.aivideo-auth 的 JSON 或 token。MINEKUAI_BROWSER 只能指向运行 Magpie 的这台机器上已安装的浏览器。"
 }
 
 export function freePort() {
@@ -209,19 +206,14 @@ export async function waitForBrowserSession(
   while (Date.now() < deadline && isActive()) {
     try {
       const value = await evaluate(
-        '({access: localStorage.getItem("auth_token"), refresh: localStorage.getItem("refresh_token"), user: localStorage.getItem("auth_user"), expiresAt: localStorage.getItem("token_expires_at")})',
+        '(() => { const raw = localStorage.getItem("aivideo-auth"); if (!raw) return { access: "", expiresAt: 0 }; try { const parsed = JSON.parse(raw); const token = parsed?.state?.token ?? parsed?.token ?? parsed?.access_token ?? ""; return { access: String(token), expiresAt: Number(parsed?.state?.expireAt ?? parsed?.expireAt) || 0 }; } catch { const bare = raw.trim(); return { access: bare, expiresAt: 0 }; } })()',
       )
       const access = typeof value?.access === "string" ? value.access.trim() : ""
       if (access) {
-        let email
-        try {
-          email = value?.user ? JSON.parse(String(value.user))?.email : undefined
-        } catch {}
         const expiresAt = Number(value?.expiresAt)
         return {
           accessToken: access,
-          refreshToken: typeof value?.refresh === "string" ? value.refresh.trim() : "",
-          email: typeof email === "string" ? email : undefined,
+          refreshToken: "",
           expiresAt: Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : 0,
         }
       }
@@ -247,7 +239,7 @@ export async function waitForBrowserSession(
 
 export async function openBrowserSession(
   url,
-  { targetPrefix = "https://boongle-ai.bond/", profileDir: profileRoot = browserProfileDir() } = {},
+  { targetPrefix = "https://minekuai.cn/", profileDir: profileRoot = browserProfileDir() } = {},
 ) {
   const browser = findBrowser()
   if (!browser) {

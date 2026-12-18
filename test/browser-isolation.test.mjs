@@ -5,16 +5,16 @@ import { dirname, join } from "node:path"
 import { openBrowserSession } from "../browser.mjs"
 
 test("每次登录使用空白 profile，关闭后只清理本次目录", async () => {
-  const root = mkdtempSync(join(tmpdir(), "windflow-isolation-test-"))
-  const previousBrowser = process.env.WINDFLOW_BROWSER
+  const root = mkdtempSync(join(tmpdir(), "minekuai-isolation-test-"))
+  const previousBrowser = process.env.MINEKUAI_BROWSER
   const sessions = []
   // 用当前运行时充当会立即退出的进程，只验证目录分配和关闭，不打开真实浏览器。
-  process.env.WINDFLOW_BROWSER = process.execPath
+  process.env.MINEKUAI_BROWSER = process.execPath
   const oldState = join(root, "old-account-state")
   writeFileSync(oldState, "previous-account")
   try {
-    sessions.push(await openBrowserSession("https://boongle-ai.bond/login", { profileDir: root }))
-    sessions.push(await openBrowserSession("https://boongle-ai.bond/login", { profileDir: root }))
+    sessions.push(await openBrowserSession("https://minekuai.cn/login", { profileDir: root }))
+    sessions.push(await openBrowserSession("https://minekuai.cn/login", { profileDir: root }))
     const [first, second] = sessions
     expect(first.profilePath).not.toBe(root)
     expect(second.profilePath).not.toBe(first.profilePath)
@@ -35,8 +35,8 @@ test("每次登录使用空白 profile，关闭后只清理本次目录", async 
     expect(readFileSync(oldState, "utf8")).toBe("previous-account")
   } finally {
     await Promise.all(sessions.map(session => session.close()))
-    if (previousBrowser === undefined) delete process.env.WINDFLOW_BROWSER
-    else process.env.WINDFLOW_BROWSER = previousBrowser
+    if (previousBrowser === undefined) delete process.env.MINEKUAI_BROWSER
+    else process.env.MINEKUAI_BROWSER = previousBrowser
     rmSync(root, { recursive: true, force: true })
   }
 })

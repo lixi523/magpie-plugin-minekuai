@@ -9,7 +9,7 @@ import { createTurnLimitCache, turnLimitScope, TURN_LIMIT_CACHE_FILE, TURN_LIMIT
 
 const oldId = "00000000-0000-4000-8000-000000000001"
 const newId = "00000000-0000-4000-8000-000000000002"
-const model = "windflow/gpt-6.1-sol"
+const model = "minekuai/gpt-6.1-sol"
 
 function completed(turn_id, item, thread_id = oldId) {
   return { type: "event_msg", payload: { type: "item_completed", thread_id, turn_id, item } }
@@ -36,7 +36,7 @@ function transcript(count, provider = "magpie") {
 }
 
 async function withTranscript(count, check, provider) {
-  const project = await mkdtemp(join(tmpdir(), "windflow-handoff-"))
+  const project = await mkdtemp(join(tmpdir(), "minekuai-handoff-"))
   try {
     const transcriptPath = join(project, "rollout.jsonl")
     await writeFile(transcriptPath, transcript(count, provider).join("\n"))
@@ -45,7 +45,7 @@ async function withTranscript(count, check, provider) {
   } finally {
     const target = await realpath(project)
     const within = relative(await realpath(tmpdir()), target)
-    if (isAbsolute(within) || within.startsWith("..") || !within.startsWith("windflow-handoff-")) {
+    if (isAbsolute(within) || within.startsWith("..") || !within.startsWith("minekuai-handoff-")) {
       throw new Error("Fixture cleanup escaped its temporary directory")
     }
     await rm(target, { recursive: true, force: true })
@@ -80,7 +80,7 @@ test("读取当前插件路径的 Magpie 开关，忽略同名副本并反映后
   await withTranscript(1, async (_event, { project }) => {
     const file = join(project, "plugins.json")
     const save = async enabled => writeFile(file, JSON.stringify({ plugins: [
-      { spec: "magpie-plugin-windflow", options: { codexAutoHandoff: !enabled } },
+      { spec: "magpie-plugin-minekuai", options: { codexAutoHandoff: !enabled } },
       { spec: project, options: { codexAutoHandoff: enabled, codexAutoOpen: false } },
     ] }))
     await save(true)
@@ -99,7 +99,7 @@ test("独立 CLI 预览读取自定义网关的上限，不受 Magpie 自动续�
       spec: fileURLToPath(new URL("../", import.meta.url)),
       options: { baseUrl, codexAutoHandoff: false, codexAutoOpen: false },
     }] }))
-    await writeFile(join(project, "plugin-auth.json"), JSON.stringify({ windflow: { type: "api", key } }))
+    await writeFile(join(project, "plugin-auth.json"), JSON.stringify({ minekuai: { type: "api", key } }))
     const cache = createTurnLimitCache(project)
     await cache.remember(turnLimitScope(baseUrl, key, "gpt-6.1-sol"), 100)
     const result = spawnSync(process.execPath, [
@@ -107,7 +107,7 @@ test("独立 CLI 预览读取自定义网关的上限，不受 Magpie 自动续�
       "preview", "--all-projects", "--no-open",
     ], {
       input: JSON.stringify(event), encoding: "utf8", cwd: project,
-      env: { ...process.env, WINDFLOW_MAGPIE_PLUGINS_FILE: configFile },
+      env: { ...process.env, MINEKUAI_MAGPIE_PLUGINS_FILE: configFile },
       windowsHide: true, timeout: 10000,
     })
     expect(result.error).toBeUndefined()
@@ -134,7 +134,7 @@ test("只按自己的 Codex 用户回合计数，同一回合和模型请求不�
   expect(context).not.toMatch(/private-image|subagent|provider replay/)
 })
 
-test("14 回合不续接，15 回合预览及关闭或非WindFlow回合都不会启动 App Server", async () => {
+test("14 回合不续接，15 回合预览及关闭或非麦块云回合都不会启动 App Server", async () => {
   const connect = () => { throw new Error("不应创建会话") }
   await withTranscript(14, async (event, options) => {
     expect(await runHandoff(event, { ...options, mode: "auto", connect })).toEqual({})
@@ -187,7 +187,7 @@ test("第 15 回合创建一条新会话，等待交接完成，且不重复创�
     expect(calls[3][1].input[0].text).toContain("Keep retry_limit=7")
     expect(calls[3][1].input[0].text).toContain("Validated 15")
     expect(calls[4]).toEqual(["wait", newId, "handoff-turn"])
-    expect(calls[5][1]).toEqual({ threadId: newId, name: "WindFlow续接 · 2026-11-22 00:42:00" })
+    expect(calls[5][1]).toEqual({ threadId: newId, name: "麦块云续接 · 2026-11-22 00:42:00" })
     expect(calls.at(-1)).toEqual(["open", newId])
     expect((await readFile(join(options.stateDir, `${oldId}.txt`), "utf8")).trim()).toBe(newId)
     expect(await runHandoff(event, settings)).toEqual({})
@@ -284,11 +284,11 @@ test.each([[10, 4, 5], [100, 94, 95], [5, 1, 2], [2, 1, 2]])(
 
 test("续接读取当前账号和分组的观察值，忽略其他服务、模型、过期及已移除账号", async () => {
   await withTranscript(1, async (_event, { project }) => {
-    const base = "https://boongle-ai.bond/v1"
+    const base = "https://ai-api.minekuai.cn/v1"
     const apiModel = "gpt-6.1-sol"
     const accounts = {
-      windflow: { type: "oauth", access: "sk-handoff-a", metadata: { groupKeys: { 4: "sk-handoff-a4" } } },
-      "windflow#b": { type: "api", key: "sk-handoff-b", metadata: { groupKeys: { 4: "sk-handoff-b4" } } },
+      minekuai: { type: "oauth", access: "sk-handoff-a", metadata: { groupKeys: { 4: "sk-handoff-a4" } } },
+      "minekuai#b": { type: "api", key: "sk-handoff-b", metadata: { groupKeys: { 4: "sk-handoff-b4" } } },
       other: { type: "api", key: "sk-unrelated" },
     }
     await writeFile(join(project, "plugin-auth.json"), JSON.stringify(accounts))
@@ -300,14 +300,14 @@ test("续接读取当前账号和分组的观察值，忽略其他服务、模�
     await cache.remember(turnLimitScope(base, "sk-removed-account", apiModel), 2)
     expect(await readHandoffTurnLimit(model, project)).toBe(20)
     expect(await readHandoffTurnLimit(model + "-g4", project)).toBe(10)
-    expect(await readHandoffTurnLimit("windflow/gpt-5.6", project)).toBeUndefined()
+    expect(await readHandoffTurnLimit("minekuai/gpt-5.6", project)).toBeUndefined()
     expect(await readHandoffTurnLimit(model, project, "https://other.example/v1")).toBeUndefined()
     const file = join(project, TURN_LIMIT_CACHE_FILE)
     const data = JSON.parse(await readFile(file, "utf8"))
     data.limits[turnLimitScope(base, "sk-handoff-a", apiModel)].at = Date.now() - TURN_LIMIT_TTL_MS - 1
     await writeFile(file, JSON.stringify(data))
     expect(await readHandoffTurnLimit(model, project)).toBe(30)
-    delete accounts["windflow#b"]
+    delete accounts["minekuai#b"]
     await writeFile(join(project, "plugin-auth.json"), JSON.stringify(accounts))
     expect(await readHandoffTurnLimit(model, project)).toBeUndefined()
   })

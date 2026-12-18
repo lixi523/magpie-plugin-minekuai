@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 
-export const TURN_LIMIT_CACHE_FILE = "windflow-turn-limits.json"
+export const TURN_LIMIT_CACHE_FILE = "minekuai-turn-limits.json"
 export const TURN_LIMIT_TTL_MS = 60 * 60 * 1000
 const SCOPE = /^[a-f0-9]{64}$/
 const writes = new Map()

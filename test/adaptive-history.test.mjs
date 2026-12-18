@@ -2,11 +2,11 @@ import { expect, test } from "bun:test"
 import { mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { isAbsolute, join, relative } from "node:path"
-import { WindFlowPlugin, _internal } from "../index.mjs"
+import { MinekuaiPlugin, _internal } from "../index.mjs"
 import { CURRENT_REQUEST_HEADER, packResponsesHistory } from "../history.mjs"
 import { createTurnLimitCache, turnLimitScope, TURN_LIMIT_TTL_MS } from "../turn-limits.mjs"
 
-const base = "https://boongle-ai.bond/v1"
+const base = "https://ai-api.minekuai.cn/v1"
 const model = "gpt-6.1-sol"
 const auth = { type: "api", key: "sk-adaptive" }
 const userCount = input => input.filter(item => item?.role === "user").length
@@ -40,7 +40,7 @@ function reconstruct(input) {
 }
 
 async function loader(options = {}, account = auth, directory) {
-  const plugin = await WindFlowPlugin({ client: {}, directory }, options)
+  const plugin = await MinekuaiPlugin({ client: {}, directory }, options)
   return await plugin.auth.loader(async () => account)
 }
 
@@ -61,11 +61,11 @@ function send(client, turns, options = {}) {
 }
 
 async function withDirectory(check) {
-  const directory = await mkdtemp(join(tmpdir(), "windflow-adaptive-"))
+  const directory = await mkdtemp(join(tmpdir(), "minekuai-adaptive-"))
   try { await check(directory) } finally {
     const target = await realpath(directory)
     const within = relative(await realpath(tmpdir()), target)
-    if (isAbsolute(within) || within.startsWith("..") || !within.startsWith("windflow-adaptive-")) {
+    if (isAbsolute(within) || within.startsWith("..") || !within.startsWith("minekuai-adaptive-")) {
       throw new Error("Fixture cleanup escaped its temporary directory")
     }
     await rm(target, { recursive: true, force: true })
@@ -386,7 +386,7 @@ test("账号、模型、实际 URL 和覆盖密钥不会借用其他通道的观
     sent.push({ key, model: body.model, users: userCount(body.input) })
     return userCount(body.input) > limit ? exceeded(limit) : Response.json({ output: [] })
   }, async () => {
-    const plugin = await WindFlowPlugin({ client: {} }, {})
+    const plugin = await MinekuaiPlugin({ client: {} }, {})
     const first = await plugin.auth.loader(async () => auth)
     const second = await plugin.auth.loader(async () => ({ type: "api", key: "sk-other-account" }))
     expect((await send(first, 21)).status).toBe(200)
@@ -398,20 +398,20 @@ test("账号、模型、实际 URL 和覆盖密钥不会借用其他通道的观
   })
 })
 
-test("分组标记选择的实际 key 决定上限，重试保留分组及二进制请求体", async () => {
-  const account = { ...auth, metadata: { groupKeys: { 4: "sk-group-four" } } }
+test("实际密钥与模型分别决定上限，重试保留二进制请求体", async () => {
+  const account = { ...auth, metadata: {} }
   const sent = []
   await withFetch((_url, init, body) => {
     const key = new Headers(init.headers).get("authorization")
-    const limit = key === "Bearer sk-group-four" ? 10 : 20
+    const limit = key === "Bearer sk-secondary" ? 10 : 20
     sent.push({ key, model: body.model, input: body.input, binary: init.body instanceof Uint8Array })
     return userCount(body.input) > limit ? exceeded(limit) : Response.json({ output: [] })
   }, async () => {
     const client = await loader({}, account)
     expect((await send(client, 21)).status).toBe(200)
-    expect((await send(client, 21, { model: model + "-g4", binary: true })).status).toBe(200)
+    expect((await send(client, 21, { model: model + "-suffix", headers: { authorization: "Bearer sk-secondary" }, binary: true })).status).toBe(200)
     expect(sent.map(item => userCount(item.input))).toEqual([21, 16, 21, 6])
-    expect(sent.slice(-2).every(item => item.key === "Bearer sk-group-four" && item.model === model && item.binary)).toBe(true)
+    expect(sent.slice(-2).every(item => item.key === "Bearer sk-secondary" && item.model === model + "-suffix" && item.binary)).toBe(true)
     expect(reconstruct(sent.at(-1).input)).toEqual(conversation(21))
   })
 })

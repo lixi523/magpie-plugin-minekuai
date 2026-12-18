@@ -1,24 +1,15 @@
-// magpie / OpenCode provider plugin: WindFlow (boongle-ai.bond)
+// magpie / OpenCode provider plugin: 麦块云 (minekuai.cn)
 //
-// 三个网关特性必须在这里处理：
+// 网关特性：
 //
-// 1) UA 客户端白名单：WindFlow会按 User-Agent 判断编程客户端，并对部分客户端检查最低版本。
-//    当前网关提示要求 OpenCode >= 2.0.0、Codex CLI >= 0.150。Codex 的请求 UA
-//    使用 codex_cli_rs/<版本>，必须保留这个 token，不能回退成旧版 OpenCode。
-//    Bun 默认发 "Bun/x.y.z"，不在名单里，会被 client_not_allowed 拒绝。
-//    所以每次请求都要显式带一个放行的客户端 token；上游 agent 自带的 UA
-//    若已在名单里就保留，否则换成 UA_PRESETS 里的默认项。
+// 1) 客户端 UA：默认按白名单挑选编程客户端 UA；上游 agent 自带可用 UA 时原样保留。
 //
-// 2) 协议：网关不支持 Responses 的 store / previous_response_id 链式
-//    （previous_response_id is not available for this user），并且会把
-//    input 数组里的 system / developer 角色丢掉——只发这些角色时上游会报
-//    "One of input or previous_response_id ... must be provided"。
-//    因此这里强制 store:false、删掉 previous_response_id，并把 system/developer
-//    消息提升成 instructions。
+// 2) 协议：兼容 OpenAI Chat Completions、Responses 和 Anthropic Messages。
+//    Responses 不支持 previous_response_id/store，这里强制 store:false、删除
+//    previous_response_id，并把 system/developer 消息提升成 instructions。
 //
-// 3) 每日签到：签到不在网关的 /v1 下，而在面板的 /api/v1 下，且用网页登录的
-//    JWT 鉴权（不是 API key）。面板登录本身被 Cloudflare Turnstile 守着，
-//    无法程序化登录，只能由用户从浏览器里复制令牌过来（见下面的「网页令牌」）。
+// 3) 每日签到：签到不在网关的 /v1 下，而在麦块云控制台的 /app/checkin，用网页登录令牌
+//    （localStorage 的 aivideo-auth）鉴权，不能用 API key。令牌由浏览器登录或用户粘贴。
 
 import { readFile, writeFile, rename, rm, mkdir } from "node:fs/promises"
 import { createHash, randomUUID } from "node:crypto"
@@ -36,24 +27,24 @@ import {
   recoveryRequestAllowed, recoveryTransportFailure, readRecoveryText, waitForRecovery,
 } from "./recovery.mjs"
 
-const PROVIDER = "windflow"
-const BASE_URL = "https://boongle-ai.bond/v1"
+const PROVIDER = "minekuai"
+const BASE_URL = "https://ai-api.minekuai.cn/v1"
 // 面板站点（浏览器登录用）
-const PANEL_SITE = "https://boongle-ai.bond"
+const PANEL_SITE = "https://minekuai.cn"
 const PANEL_LOGIN = `${PANEL_SITE}/login`
 
-// 插件图标：默认读插件目录里的 icon.svg 转成 data URI。magpie 的图标字段只认
+// 插件图标：默认读插件目录里的 icon.png 转成 data URI。magpie 的图标字段只认
 // https 地址或 data:image URI，写不了本地路径，所以运行时自己读一份。
-// 插件选项 iconSource 改来源：留空 / "local" 用自带的 icon.svg（不联网）；
-// "site" 用站点当前 logo（面板 /settings/public 的 site_logo，空则 /logo.svg）；
+// 插件选项 iconSource 改来源：留空 / "local" 用自带的 icon.png（不联网）；
+// "site" 用站点当前 logo（面板 /app/site/banner 的 site_logo，读不到时退回自带图标）；
 // http(s)://… 或 data:image/… 原样交给 magpie。
 // package.json 的 magpie.icon 是静态字段，只能放本地这份的快照。
-const ICON_FILE = new URL("./icon.svg", import.meta.url)
+const ICON_FILE = new URL("./icon.png", import.meta.url)
 
 async function bundledIcon() {
   try {
-    const svg = await readFile(ICON_FILE)
-    return `data:image/svg+xml;base64,${svg.toString("base64")}`
+    const png = await readFile(ICON_FILE)
+    return `data:image/png;base64,${png.toString("base64")}`
   } catch {
     return undefined
   }
@@ -69,7 +60,7 @@ async function siteIcon(panelBase, ua) {
   }
   let state
   try {
-    state = await panelRequest(panelBase, "/settings/public", {
+    state = await panelRequest(panelBase, "/app/site/banner", {
       ua,
       signal: AbortSignal.timeout(3000),
     })
@@ -77,8 +68,12 @@ async function siteIcon(panelBase, ua) {
     return undefined
   }
   if (!panelSucceeded(state)) return undefined
-  const logo = typeof state.data?.site_logo === "string" ? state.data.site_logo.trim() : ""
-  if (!logo) return `${origin}/logo.svg`
+  const logo = typeof state.data?.site_logo === "string"
+    ? state.data.site_logo.trim()
+    : typeof state.data?.logo === "string"
+      ? state.data.logo.trim()
+      : ""
+  if (!logo) return undefined
   try {
     return new URL(logo, origin).href
   } catch {
@@ -96,7 +91,7 @@ async function pluginIcon(source, panelBase, ua) {
   return bundledIcon()
 }
 
-// 网关放行的客户端 token（UA 的 "<token>/" 位置，实测）。
+// 编程客户端 UA token（用于识别和保留真实客户端身份）。
 const ALLOWED_UA_TOKENS = new Set([
   "claude-cli",
   "claude-code",
@@ -119,7 +114,7 @@ const ALLOWED_UA_TOKENS = new Set([
 ])
 
 // User-Agent 预设使用客户端真实的 token 和版本格式。OpenCode 默认版本须符合
-// WindFlow当前要求的 >= 2.0；其余预设可通过 options.userAgent 显式选择。
+// 麦块云当前要求的 >= 2.0；其余预设可通过 options.userAgent 显式选择。
 const UA_PRESETS = {
   opencode: "opencode/2.5.0",
   deepseek: "deepseek-harness/0.4.4",
@@ -138,7 +133,7 @@ const CODEX_UA = "codex_cli_rs/0.178.0"
 
 // 文本模型的静态兜底清单（网关另有 gpt-image-* 图片模型，其生图接口对本账号未开通，故不暴露）。
 // context/output 取上游模型目录（https://models.dev/api.json，2026-11-20）中的总上下文/输出值。
-// GPT-6.1 Sol 按用户指定使用模型 API 规格 1050000/128000；WindFlow该 Key 的 Codex 清单
+// GPT-6.1 Sol 按用户指定使用模型 API 规格 1050000/128000；麦块云该 Key 的 Codex 清单
 // 单独报告默认 500000、最大 872000。gpt-6 是 gpt-6-astra 的别名；codex-auto-review
 // 没有目录记录，保留 128000/32768 通用兜底。
 //
@@ -182,22 +177,6 @@ function isClaudeModel(id) {
   return typeof id === "string" && id.startsWith("claude-")
 }
 
-// WindFlow只放行系统提示里带 Claude Code 身份的 Claude 请求（实测：UA 和请求头都不看）。
-// 调用方没有带时补在最前面；真 Claude Code 已经带了，原样不动。
-const CLAUDE_CODE_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."
-const CLAUDE_CODE_IDENTITY_PATTERN = /You are Claude Code, Anthropic's official CLI for Claude|built on Anthropic's Claude Agent SDK/
-
-function withClaudeCodeIdentity(body) {
-  const prepend = value => {
-    if (typeof value === "string" && value) return `${CLAUDE_CODE_IDENTITY}\n\n${value}`
-    if (Array.isArray(value)) return [{ type: "text", text: CLAUDE_CODE_IDENTITY }, ...value]
-    return CLAUDE_CODE_IDENTITY
-  }
-  const field = "input" in body ? "instructions" : Array.isArray(body.messages) ? "system" : null
-  if (!field || CLAUDE_CODE_IDENTITY_PATTERN.test(JSON.stringify(body[field] ?? ""))) return body
-  return { ...body, [field]: prepend(body[field]) }
-}
-
 function modelDisplayName(id, upstreamName) {
   const name = MODELS[id]?.name ?? upstreamName
   if (name && name !== id) return name
@@ -207,24 +186,26 @@ function modelDisplayName(id, upstreamName) {
   return `Claude ${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}`
 }
 
-// ---- 面板 API（每日签到） -----------------------------------------------
+// ---- 面板 API（每日签到 / 余额） ---------------------------------------
 //
-// 面板 API 与网关同主机，但挂在 /api/v1 下：
+// 麦块云控制台与模型网关不同主机：
+//   控制台 https://minekuai.cn，接口挂在 /app/*，统一包一层 { code: 200, msg, data }
+//   网关   https://ai-api.minekuai.cn/v1
 //
-//   GET  /api/v1/user/checkin
-//        -> { checked_in, amount }
-//   POST /api/v1/user/checkin
-//        -> { checked_in, amount }（amount 是这次领到的余额）
-//   重复领取时返回 { code, message, reason: "CHECKIN_ALREADY_CLAIMED" }
+// 关键接口：
+//   GET  /app/member/me   -> 当前会员信息
+//   GET  /app/checkin     -> { enabled, checkedIn, awardedToday, awardable, ... }
+//   POST /app/checkin     -> { checkedIn, awarded, bonus?, tokens?, ... }
+//   GET  /app/balance     -> { balance, ... }（API 账户余额，单位元）
+//   GET  /app/token       -> { today, permanent, paid, exchange, ... }
+//   GET  /app/llm/models  -> 当前账号可用模型清单（含上下文、能力）
+//   POST /app/apikeys     -> 创建密钥（完整 key 只在创建响应里返回一次）
 //
-// 鉴权用的是网页登录的 JWT（jwt_auth 中间件），API key 会被判成
-// INVALID_TOKEN。面板登录本身被 Cloudflare Turnstile 挡着
-// （POST /api/v1/auth/login 不带 turnstile_token 时返回
-//  "turnstile verification failed"），没法程序化登录，所以令牌由用户从
-// 浏览器 localStorage 里复制过来。
-const PANEL_PREFIX = "/api/v1"
+// 鉴权用网页登录令牌：localStorage 的 aivideo-auth（JSON 里 state.token），
+// 请求头带 Authorization: Bearer <token>，并带固定的成员 clientid。
+const PANEL_PREFIX = ""
+const MEMBER_CLIENT_ID = "428a8310cd442757ae699df5d894f051"
 
-// 网关地址是 https://host/v1，面板地址是 https://host/api/v1。
 function panelBaseFrom(baseUrl) {
   const trimmed = String(baseUrl ?? "").replace(/\/+$/, "")
   if (!trimmed) return ""
@@ -248,11 +229,14 @@ function panelUrl(panelBase, path) {
   return `${String(panelBase).replace(/\/+$/, "")}${PANEL_PREFIX}${path}`
 }
 
-// 面板响应统一包一层 { code: 0, message: "success", data: {...} }，
-// 错误则是 { code, message, reason? }。这里统一拆成 { status, ok, data, reason, message }。
+// 面板响应统一包一层 { code: 200, msg, data }；错误可能带 reason。
+// 这里统一拆成 { status, ok, code, data, reason, message }。
 async function panelRequest(panelBase, path, options = {}) {
   const { token, method = "GET", body, ua, signal } = options
-  const headers = { accept: "application/json" }
+  const headers = {
+    accept: "application/json",
+    clientid: MEMBER_CLIENT_ID,
+  }
   if (token) headers.authorization = `Bearer ${token}`
   if (ua) headers["user-agent"] = ua
   if (body !== undefined) headers["content-type"] = "application/json"
@@ -278,18 +262,22 @@ async function panelRequest(panelBase, path, options = {}) {
   return {
     status: res.status,
     ok: res.ok,
-    code: parsed?.code,
+    code: parsed && typeof parsed === "object" ? parsed.code : undefined,
     data: payload,
-    reason: parsed && typeof parsed === "object" ? parsed.reason : undefined,
-    message: parsed && typeof parsed === "object" ? parsed.message : undefined,
+    reason: parsed && typeof parsed === "object"
+      ? parsed.reason ?? payload?.reason
+      : undefined,
+    message: parsed && typeof parsed === "object"
+      ? parsed.msg ?? parsed.message
+      : undefined,
   }
 }
 
 function panelSucceeded({ ok, code }) {
-  return ok && (code === undefined || code === 0)
+  return ok && (code === undefined || code === 0 || code === 200 || code === "200")
 }
 
-// 面板的分页返回形状各版本不一样，这里把可能的容器都摊平。
+// 面板的分页返回形状不固定，这里把可能的容器都摊平。
 function extractList(data, missing = []) {
   if (Array.isArray(data)) return data
   if (!data || typeof data !== "object") return missing
@@ -300,249 +288,7 @@ function extractList(data, missing = []) {
   return missing
 }
 
-// 用 refresh_token 换一个新的面板会话。
-async function refreshPanelSession(panelBase, refreshToken, ua, signal) {
-  if (!refreshToken) return null
-  try {
-    const res = await panelRequest(panelBase, "/auth/refresh", {
-      method: "POST",
-      body: { refresh_token: refreshToken },
-      ua,
-      signal,
-    })
-    if (!res.ok) return null
-    const data = res.data ?? {}
-    if (!data.access_token) return null
-    return {
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token ?? refreshToken,
-      expiresAt: data.expires_in ? Date.now() + data.expires_in * 1000 : 0,
-    }
-  } catch {
-    return null
-  }
-}
-
-// 找一个用户可用的分组。新建/修复 key 时必须带上 group_id，
-// 否则网关会直接回 403："API Key is not assigned to any group and cannot be used"。
-async function resolveGroupId(panelBase, token, ua) {
-  try {
-    const res = await panelRequest(panelBase, "/groups/available", { token, ua })
-    if (!panelSucceeded(res)) return 0
-    const active = extractList(res.data).find((group) => {
-      const status = String(group?.status ?? "").toLowerCase()
-      return status === "" || status === "active"
-    })
-    const id = Number(active?.id)
-    return Number.isSafeInteger(id) && id > 0 ? id : 0
-  } catch {
-    return 0
-  }
-}
-
-// ---- 分组（渠道）与倍率 ------------------------------------------------
-//
-// 面板按分组（渠道）划分模型：每个分组有自己的倍率（rate_multiplier）和自己的
-// 模型清单，而一把 API key 只属于一个分组。所以「同时显示全部渠道」需要每个
-// 分组各配一把 key，请求时按模型带走的分组标记选对应的那把。
-//
-// 模型 id 上带的分组标记形如 "gpt-6.1-sol-g4"，倍率只写在显示名里
-// （"GPT-6.1 Sol · 1x"）。标记会经 apiId 传到 loader，loader 据此换 key
-// 并把标记从请求体里去掉。
-const GROUP_MARK = /-g(\d+)$/
-
-function rateLabel(rate) {
-  const n = Number(rate)
-  if (!Number.isFinite(n)) return "1x"
-  return String(n) + "x"
-}
-
-function isActiveKey(key) {
-  const status = String(key?.status ?? "").toLowerCase()
-  return status === "" || status === "active" || status === "enabled"
-}
-
-// 同一插件实例的账号共享面板分组信息。单 key 账号先列模型时可从磁盘读取倍率。
-//
-// 不能放在插件自己旁边：magpie 每秒扫一遍按路径安装的插件目录，文件一动就判定
-// 宿主过期，把正在服务请求的插件宿主杀掉重启——正在传的上游连接因此被重置，
-// 请求报 502（ECONNRESET）。所以落在配置目录（宿主 cwd），那里不受影响。
-const GROUPS_FILE = "windflow-groups.json"
-
-function groupCacheStore(directory, baseUrl) {
-  const file = baseUrl === BASE_URL ? GROUPS_FILE
-    : `windflow-groups-${createHash("sha256").update(baseUrl).digest("hex")}.json`
-  return { path: directory ? joinPath(directory, file) : null, legacy: baseUrl === BASE_URL,
-    current: null, lastText: "" }
-}
-
-// 旧版本把缓存写在插件目录里：读它，是为了迁移过来而不是从头再列一遍。
-function legacyGroupsFilePath() {
-  try {
-    return joinPath(dirname(fileURLToPath(import.meta.url)), GROUPS_FILE)
-  } catch {
-    return null
-  }
-}
-
-async function readGroupCache(store) {
-  if (store.current) return store.current
-  for (const p of [store.path, store.legacy && legacyGroupsFilePath()]) {
-    if (!p) continue
-    try {
-      const data = JSON.parse(await readFile(p, "utf8"))
-      if (data && typeof data === "object") return data
-    } catch {
-      // 没有或读不了：试下一个
-    }
-  }
-  return null
-}
-
-async function writeGroupCache(store, data) {
-  store.current = data
-  const { path } = store
-  if (!path) return
-  let text
-  try {
-    text = JSON.stringify(data)
-  } catch {
-    return
-  }
-  if (text === store.lastText) return
-  try {
-    await writeFile(path, text, "utf8")
-    store.lastText = text
-  } catch {
-    // 写不了也不影响列模型
-  }
-}
-
-// 面板给这个账号开放的分组
-async function listGroups(panelBase, token, ua) {
-  try {
-    const res = await panelRequest(panelBase, "/groups/available", { token, ua })
-    if (!panelSucceeded(res)) return []
-    return extractList(res.data)
-      .map((g) => ({
-        id: Number(g?.id),
-        name: typeof g?.name === "string" ? g.name : "",
-        rate: Number(g?.rate_multiplier ?? 1) || 1,
-        // balance_source=dedicated 的分组从「专属余额」里扣，没余额就列了也用不了
-        source: typeof g?.balance_source === "string" ? g.balance_source : "normal",
-        maxEffort: typeof g?.max_reasoning_effort === "string" ? g.max_reasoning_effort : "",
-      }))
-      .filter((g) => Number.isSafeInteger(g.id) && g.id > 0)
-  } catch {
-    return []
-  }
-}
-
-// null 表示未能读完，不能当成空列表去创建 key。
-async function listPanelKeys(panelBase, token, ua) {
-  const keys = []
-  const ids = new Set()
-  const signal = AbortSignal.timeout(15000)
-  let size = 100
-  let total, pages
-  try {
-    for (let page = 1; ; page++) {
-      const res = await panelRequest(panelBase, `/keys?page=${page}&page_size=${size}`, { token, ua, signal })
-      if (!panelSucceeded(res)) return null
-      const data = res.data
-      const items = extractList(data, null)
-      if (!items || items.some((item) => {
-        if (!item || typeof item !== "object" || Array.isArray(item)) return true
-        const group = item.group_id
-        if (group === null) return false
-        if (typeof group !== "number" && typeof group !== "string") return true
-        const groupId = Number(group)
-        return !Number.isSafeInteger(groupId) || groupId < 1
-      })) return null
-      if (page === 1) {
-        if (data.page === undefined && data.page_size === undefined &&
-            data.total === undefined && data.pages === undefined) {
-          return items.length < size ? items : null
-        }
-        total = data.total
-        size = data.page_size
-        pages = data.pages
-        if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(size) || size < 1 ||
-            (pages !== Math.ceil(total / size) && !(total === 0 && pages === 1))) return null
-      }
-      if (data.page !== page || data.page_size !== size || data.total !== total || data.pages !== pages ||
-          items.length !== Math.min(size, total - keys.length)) return null
-      for (const item of items) {
-        if (item.id != null) {
-          if (ids.has(item.id)) return null
-          ids.add(item.id)
-        }
-        keys.push(item)
-      }
-      if (page >= pages) return keys
-    }
-  } catch {
-    return null
-  }
-}
-
-// 同一进程内让登录的「读完再写」串行；按面板隔离，不依赖会变化的 JWT。
-const panelKeyWrites = new Map()
-async function withPanelKeyWrite(panelBase, run) {
-  const scope = panelUrl(panelBase, "/keys")
-  const previous = panelKeyWrites.get(scope) ?? Promise.resolve()
-  const current = previous.catch(() => {}).then(run)
-  panelKeyWrites.set(scope, current)
-  try {
-    return await current
-  } finally {
-    if (panelKeyWrites.get(scope) === current) panelKeyWrites.delete(scope)
-  }
-}
-
-async function createPanelKey(panelBase, token, ua, name, groupId) {
-  try {
-    const res = await panelRequest(panelBase, "/keys", {
-      method: "POST",
-      token,
-      ua,
-      body: { name, group_id: groupId },
-    })
-    if (panelSucceeded(res) && typeof res.data?.key === "string") return res.data.key
-  } catch {
-    // 结果不确定，不能重发创建请求。
-  }
-  return ""
-}
-
-async function collectGroupKeys(panelBase, token, ua, primaryKey, provision = false) {
-  const groups = await listGroups(panelBase, token, ua)
-  const groupKeys = {}
-  const keyGroups = Object.create(null)
-  const keys = groups.length ? await listPanelKeys(panelBase, token, ua) : null
-  for (const g of keys ? groups : []) {
-    if (groupKeys[g.id]) continue
-    const active = keys.filter((item) => Number(item.group_id) === g.id && isActiveKey(item))
-    const existing = active.find((item) => item.key && item.key === primaryKey) ??
-      active.find((item) => typeof item.key === "string" && item.key)
-    let key = existing?.key
-    if (!key && provision && !active.length) {
-      key = await createPanelKey(panelBase, token, ua, `magpie-g${g.id}`, g.id)
-      if (!key) provision = false
-    }
-    if (key) {
-      groupKeys[g.id] = key
-      keyGroups[key] = g.id
-    }
-  }
-  return { groups, groupKeys, keyGroups }
-}
-
-function ensureGroupKeys(panelBase, token, ua, primaryKey, provision = false) {
-  return withPanelKeyWrite(panelBase, () => collectGroupKeys(panelBase, token, ua, primaryKey, provision))
-}
-
-// 某个 key 能用的模型
+// 某个 key 能用的模型（走麦块云模型网关）
 async function listModelsForKey(baseUrl, key, ua) {
   try {
     const res = await fetch(`${baseUrl}/models`, {
@@ -557,148 +303,98 @@ async function listModelsForKey(baseUrl, key, ua) {
   }
 }
 
-// 面板账号的余额：普通余额与专属余额
-async function readPanelBalances(panelBase, token, ua) {
+// 麦块云不提供读取完整 API key 的接口（列表只有 keyPrefix），只能在创建时拿到一次。
+// 默认自动新建：浏览器/网页令牌登录时若没有可用 key，插件创建一把；显式关闭则要求手填。
+const panelKeyWrites = new Map()
+async function withPanelKeyWrite(panelBase, run) {
+  const scope = panelUrl(panelBase, "/app/apikeys")
+  const previous = panelKeyWrites.get(scope) ?? Promise.resolve()
+  const current = previous.catch(() => {}).then(run)
+  panelKeyWrites.set(scope, current)
   try {
-    const res = await panelRequest(panelBase, "/user/profile", { token, ua })
-    if (!res.ok) return null
-    return {
-      balance: Number(res.data?.balance),
-      dedicated: Number(res.data?.dedicated_balance),
-    }
-  } catch {
-    return null
+    return await current
+  } finally {
+    if (panelKeyWrites.get(scope) === current) panelKeyWrites.delete(scope)
   }
 }
 
-// 这个分组现在还有余额可用吗
-function groupUsable(group, balances) {
-  if (!balances) return true
-  const pool = group.source === "dedicated" ? balances.dedicated : balances.balance
-  return Number.isFinite(pool) ? pool > 0 : true
-}
-
-// 账号里记着的「每组一把 key」
-function groupKeysOf(auth) {
-  const value = auth?.metadata?.groupKeys
-  return value && typeof value === "object" ? value : {}
-}
-
-// 把每组一把 key 记到账号里，loader 才知道请求该用哪把。
-async function saveGroupKeys(input, auth, groupKeys, primary, modelGroups) {
+async function createPanelKey(panelBase, token, ua, name = "magpie") {
   try {
-    const metadata = { ...(auth?.metadata ?? {}), groupKeys, primaryGroup: primary, modelGroups }
-    await input?.client?.auth?.set?.({
-      path: { id: PROVIDER },
-      body: { ...auth, metadata },
+    const res = await panelRequest(panelBase, "/app/apikeys", {
+      method: "POST",
+      token,
+      ua,
+      body: { name },
     })
+    if (panelSucceeded(res) && typeof res.data?.key === "string") return res.data.key
   } catch {
-    // 存不进去也不影响这次列模型
+    // 结果不确定，不能重发创建请求。
   }
+  return ""
 }
 
-// 请求体里的模型名，带分组标记时一并给出
-function modelInBody(text) {
-  try {
-    const body = JSON.parse(text)
-    const model = typeof body?.model === "string" ? body.model : null
-    if (!model) return null
-    const m = GROUP_MARK.exec(model)
-    if (!m) return null
-    return { raw: model, group: m[1] }
-  } catch {
-    return null
-  }
+// 默认开启：面板不返回已有 key 的明文，所以登录时没有可用 key 就新建一把；
+// 显式关闭 autoProvisionKeys 时返回空，交由调用方提示用户手填。
+async function resolvePanelApiKey(panelBase, token, ua, provision = false) {
+  if (!provision) return ""
+  return withPanelKeyWrite(panelBase, () => createPanelKey(panelBase, token, ua))
 }
 
-// 把模型名里的分组标记去掉
-function stripModelMark(text, raw) {
-  try {
-    const body = JSON.parse(text)
-    if (typeof body?.model === "string") body.model = raw.replace(GROUP_MARK, "")
-    return JSON.stringify(body)
-  } catch {
-    return text
-  }
-}
-
-// 先复用面板已有且已绑定分组的 API key。只有 autoProvisionKeys 显式开启时，
-// 才会改绑插件旧 key 或新建一把带 group_id 的 key。
-//
-//   1. 已有绑好分组的 key —— 直接用；
-//   2. 只有没绑分组的（多半是之前建的）—— 给它补上分组再���
-//   3. 一把都没有 —— 新建一把，并且必须带上 group_id。
-function resolvePanelApiKey(panelBase, token, ua, provision = false) {
-  return withPanelKeyWrite(panelBase, async () => {
-    const list = await listPanelKeys(panelBase, token, ua)
-    if (!list) return ""
-
-    const active = list.filter(isActiveKey)
-    const usable = active.find((item) => Number(item.group_id) > 0 && typeof item.key === "string" && item.key)
-    if (usable) return usable.key
-
-    // Without explicit provisioning consent, only reuse keys the user already assigned.
-    if (!provision) return ""
-
-    const groupId = await resolveGroupId(panelBase, token, ua)
-    if (!groupId || active.some((item) => Number(item.group_id) === groupId)) return ""
-
-    const orphan = active.find((item) => item.group_id == null && item.key && item.name === "magpie")
-    if (orphan) {
-      const id = Number(orphan.id)
-      if (!Number.isSafeInteger(id) || id < 1) return ""
-      try {
-        const updated = await panelRequest(panelBase, `/keys/${id}`, {
-          method: "PUT",
-          token,
-          ua,
-          body: { group_id: groupId },
-        })
-        if (panelSucceeded(updated) && updated.data) return updated.data?.key ?? orphan.key
-      } catch {
-        // 改绑的结果不确定，不再补建。
-      }
-      return ""
-    }
-
-    return createPanelKey(panelBase, token, ua, "magpie", groupId)
-  })
-}
-
-// 用户粘贴的令牌可能是裸 token，也可能是浏览器里 copy 出来的 JSON 块。
+// 用户粘贴的令牌可能是裸 token、aivideo-auth 的 JSON 块，或旧的 access_token JSON。
 function parseTokenInput(raw) {
   const text = String(raw ?? "").trim()
-  if (!text) return { accessToken: "", refreshToken: "" }
+  if (!text) return { accessToken: "" }
   if (text.startsWith("{")) {
     try {
       const obj = JSON.parse(text)
-      return {
-        accessToken: String(obj.access_token ?? obj.accessToken ?? obj.token ?? "").trim(),
-        refreshToken: String(obj.refresh_token ?? obj.refreshToken ?? "").trim(),
-      }
+      const state = obj?.state && typeof obj.state === "object" ? obj.state : obj
+      const token = state?.token ?? obj?.access_token ?? obj?.accessToken ?? obj?.token
+      return { accessToken: String(token ?? "").trim() }
     } catch {
       // 不是 JSON，当作裸 token
     }
   }
-  return { accessToken: text, refreshToken: "" }
+  return { accessToken: text }
 }
 
-// 把签到状态翻译成 magpie 的 checkin 结果。
-// outcome: claimed / done / ineligible / inactive / captcha / failed
-function classifyCheckin(status, amount) {
+// 签到状态的静态判定：命中返回 magpie 的 checkin 结果，未命中（可领取）返回 null。
+// 面板金额字段是字符串（如 awardable: "0.0000"），统一用 Number 比较。
+function checkinBlock(status) {
   if (!status || typeof status !== "object") {
     return { outcome: "failed", message: "签到状态返回异常" }
   }
   if (status.enabled === false) {
     return { outcome: "inactive", message: "站点当前没有开启每日签到活动" }
   }
-  if (status.checked_in === true) {
+  if (status.checkedIn === true || status.checked_in === true) {
     return { outcome: "done", message: "今天已签到" }
   }
+  if (status.capReached === true) {
+    return { outcome: "failed", message: "鱼币余额已达上限，本次没有签到" }
+  }
+  if (status.ipLimitReached === true) {
+    return { outcome: "inactive", message: "今日名额已满，请明天再来" }
+  }
+  if (status.awardable !== undefined && status.awardable !== null) {
+    const awardable = Number(status.awardable)
+    if (Number.isFinite(awardable) && awardable <= 0) {
+      return { outcome: "inactive", message: "今天暂时没有可领取的签到鱼币" }
+    }
+  }
+  return null
+}
+
+// 把签到状态翻译成 magpie 的 checkin 结果。
+// outcome: claimed / done / ineligible / inactive / captcha / failed
+function classifyCheckin(status, amount) {
+  const blocked = checkinBlock(status)
+  if (blocked) return blocked
+
+  const credit = amount ?? status.awarded ?? status.awardedToday
   return {
     outcome: "claimed",
-    credit: typeof amount === "number" ? amount : undefined,
-    message: `签到成功，获得 ${typeof amount === "number" ? amount : 0} 余额`,
+    credit: typeof credit === "number" ? credit : undefined,
+    message: `签到成功，获得 ${typeof credit === "number" ? credit : 0} 鱼币`,
   }
 }
 
@@ -726,7 +422,7 @@ function pickUserAgent(current, override) {
 }
 
 function requiresCodexClient(model) {
-  const id = String(model ?? "").trim().replace(/^windflow\//i, "").replace(GROUP_MARK, "").toLowerCase()
+  const id = String(model ?? "").trim().replace(/^minekuai\//i, "").toLowerCase()
   return id.startsWith("gpt-") || id.startsWith("codex-")
 }
 
@@ -801,7 +497,7 @@ function normalizeResponsesBody(text, { historyPacking = true, maxTurns, maxMode
   if (!("input" in body)) return text
 
   // 网关没有 store 链，previous_response_id 一律被拒。
-  // WindFlow GPT Responses 接受 max，但拒绝 ultra；将 ultra 映射到 max。
+  // 麦块云 GPT Responses 接受 max，但拒绝 ultra；将 ultra 映射到 max。
   // Claude 支持自己的 effort，不套用 GPT 的降级和摘要规则。
   if (!isClaudeModel(body.model) && body.reasoning && typeof body.reasoning === "object") {
     const effort = String(body.reasoning.effort ?? "").toLowerCase()
@@ -948,7 +644,7 @@ async function probeToolSupport(baseUrl, key, model, ua) {
 // null 只表示暂时没测出来，冷却期间不改模型能力。undefined 表示无缓存。
 const PROBE_TTL_MS = 6 * 60 * 60 * 1000
 const PROBE_MISS_TTL_MS = 30 * 60 * 1000
-const PROBE_CACHE_FILE = "windflow-tool-probes.json"
+const PROBE_CACHE_FILE = "minekuai-tool-probes.json"
 const probeCacheStores = new Map()
 
 function validProbe(entry, now) {
@@ -1048,37 +744,12 @@ async function mapWithLimit(items, limit, fn) {
   await Promise.all(workers)
 }
 
-// 换到新的面板会话后，把新令牌写回账号。写不进去也不影响本次签到。
-async function persistPanelSession(input, auth, renewed) {
-  try {
-    const body =
-      auth?.type === "oauth"
-        ? {
-            type: "oauth",
-            access: apiKeyOf(auth),
-            refresh: renewed.refreshToken,
-            expires: renewed.expiresAt,
-            panelToken: renewed.accessToken,
-            accountId: emailOf(auth),
-            metadata: {
-              ...(auth?.metadata ?? {}),
-              panelToken: renewed.accessToken,
-              refreshToken: renewed.refreshToken,
-            },
-          }
-        : {
-            type: "api",
-            key: apiKeyOf(auth),
-            metadata: {
-              ...(auth?.metadata ?? {}),
-              accessToken: renewed.accessToken,
-              refreshToken: renewed.refreshToken,
-            },
-          }
-    await input?.client?.auth?.set?.({ path: { id: PROVIDER }, body })
-  } catch {
-    // 忽略
-  }
+function formatTokenAmount(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return "—"
+  if (n >= 100000000) return `${(n / 100000000).toFixed(2)} 亿`
+  if (n >= 10000) return `${(n / 10000).toFixed(2)} 万`
+  return String(Math.trunc(n))
 }
 
 // 浏览器登录：起一个浏览器窗口，用户正常登录，插件用 CDP 取回面板令牌。
@@ -1089,7 +760,7 @@ async function browserAuthorize({ panelBase, userAgent, autoProvisionKeys }) {
   return {
     url: "",
     instructions:
-      "在刚打开的浏览器窗口里登录WindFlow（boongle-ai.bond），登录完插件会自动接手。",
+      "在刚打开的浏览器窗口里登录麦块云（minekuai.cn），登录完插件会自动接手。",
     method: "auto",
     opened: true,
     callback: async () => {
@@ -1099,29 +770,36 @@ async function browserAuthorize({ panelBase, userAgent, autoProvisionKeys }) {
           return { type: "failed", error: "登录超时了，请重新发起登录" }
         }
         const ua = pickUserAgent(null, userAgent)
+        let me
+        try {
+          me = await panelRequest(panelBase, "/app/member/me", { token: found.accessToken, ua })
+        } catch (err) {
+          return { type: "failed", error: `无法访问面板：${String(err?.message ?? err)}` }
+        }
+        if (!panelSucceeded(me)) {
+          return { type: "failed", error: `网页令牌无效：${me.message ?? `HTTP ${me.status}`}` }
+        }
+        const email = me.data?.email ?? me.data?.nickname ?? me.data?.phoneMasked ?? undefined
         const key = await resolvePanelApiKey(panelBase, found.accessToken, ua, autoProvisionKeys)
         if (!key) {
           return {
             type: "failed",
             error: autoProvisionKeys
-              ? "未能确认可用的 API key，请重试登录或使用面板中已绑定分组的 key"
-              : "没有找到已绑定分组的 API key。请先在WindFlow面板创建并分配 API key，再重新登录；如需插件自动创建/分配 key，请显式启用 autoProvisionKeys（可能会修改面板账号）。",
+              ? "未能创建可用的 API key，请重试登录或在麦块云控制台手动创建密钥"
+              : "麦块云的 API key 只在创建时显示一次，插件无法读取已有密钥。请改用「麦块云网页令牌 + API key」登录，或在插件选项中启用 autoProvisionKeys 让插件新建一把密钥。",
           }
         }
-        const { groupKeys, keyGroups } = await ensureGroupKeys(panelBase, found.accessToken, ua, key, autoProvisionKeys)
         return {
           type: "success",
           access: key,
-          refresh: found.refreshToken,
+          refresh: "",
           expires: found.expiresAt ?? 0,
           panelToken: found.accessToken,
-          accountId: found.email,
+          accountId: email,
           metadata: {
-            email: found.email,
+            email,
             panelToken: found.accessToken,
-            refreshToken: found.refreshToken,
-            groupKeys,
-            primaryGroup: keyGroups[key] ?? 0,
+            expiresAt: found.expiresAt ?? 0,
           },
         }
       } catch (error) {
@@ -1139,54 +817,77 @@ async function browserAuthorize({ panelBase, userAgent, autoProvisionKeys }) {
 // 面板数据只用于账号卡片展示，不参与路由。
 async function readPanelUsageWindows(input, auth, panelBase, ua, signal = AbortSignal.timeout(3000)) {
   const token = String(panelTokenOf(auth) ?? "").trim()
-  if (!token) return { windows: [], auth }
+  if (!token) return { windows: [], auth, balance: undefined, checkinToken: "", checkinStatus: null }
 
-  // 网关用量请求最多 15 秒；面板读取和续期共享 3 秒，给宿主的 20 秒上限留余量。
-  const read = (path, token) => panelRequest(panelBase, path, { token, ua, signal }).catch(() => null)
-  let [checkin, profile] = await Promise.all([
-    read("/user/checkin", token),
-    read("/user/profile", token),
+  const read = (path) => panelRequest(panelBase, path, { token, ua, signal }).catch(() => null)
+  const [checkin, tokenInfo, balanceInfo] = await Promise.all([
+    read("/app/checkin"),
+    read("/app/token"),
+    read("/app/balance"),
   ])
-  if (profile?.status === 401 && !signal.aborted) {
-    const renewed = await refreshPanelSession(panelBase, refreshTokenOf(auth), ua, signal)
-    if (renewed) {
-      await persistPanelSession(input, auth, renewed)
-      auth = renewedPanelAuth(auth, renewed)
-      const [nextCheckin, nextProfile] = await Promise.all([
-        checkin?.ok ? checkin : read("/user/checkin", renewed.accessToken),
-        read("/user/profile", renewed.accessToken),
-      ])
-      checkin = nextCheckin
-      profile = nextProfile
-    }
-  }
 
   const windows = []
   if (checkin?.ok) {
     const status = checkin.data ?? {}
     if (status.enabled !== false) {
-      const amount = typeof status.amount === "number" ? status.amount : 0
-      windows.push({
-        name: "每日签到",
-        display: status.checked_in === true ? "今日已签到" : `今日可签到 · 奖励 ${amount} 余额`,
-        aside: true,
-      })
+      const awarded = Number(status.awardedToday)
+      const awardable = Number(status.awardable)
+      const display = status.checkedIn === true
+        ? `今日已签到${Number.isFinite(awarded) && awarded > 0 ? ` · +${awarded} 鱼币` : ""}`
+        : status.capReached === true
+          ? "鱼币已达上限"
+          : status.ipLimitReached === true
+            ? "今日名额已满"
+            : Number.isFinite(awardable) && awardable > 0
+              ? `今日可签到 · 可领 ${awardable} 鱼币`
+              : "今日暂无可领"
+      windows.push({ name: "每日签到", display, aside: true })
     }
   }
-  // 面板用量卡片展示账号余额（面板 Dashboard 同样读这个字段）。
-  const balance = profile?.ok ? profile.data?.balance : undefined
-  if (typeof balance === "number") {
-    windows.push({ name: "面板余额", display: `$${balance.toFixed(2)}`, aside: true })
+
+  if (tokenInfo?.ok) {
+    const todayRemaining = Number(tokenInfo.data?.today?.remaining)
+    const permanent = Number(tokenInfo.data?.permanent?.balance)
+    if (Number.isFinite(todayRemaining) || Number.isFinite(permanent)) {
+      const parts = []
+      if (Number.isFinite(todayRemaining)) parts.push(`今日剩余 ${formatTokenAmount(todayRemaining)}`)
+      if (Number.isFinite(permanent)) parts.push(`永久 ${formatTokenAmount(permanent)}`)
+      windows.push({ name: "免费 Token", display: parts.join(" · "), aside: true })
+    }
+    const paid = Number(tokenInfo.data?.paid?.balance)
+    if (Number.isFinite(paid)) {
+      windows.push({ name: "付费 Token", display: formatTokenAmount(paid), aside: true })
+    }
   }
-  return { windows, auth }
+
+  const balance = balanceInfo?.ok ? Number(balanceInfo.data?.balance) : undefined
+  if (Number.isFinite(balance)) {
+    windows.push({ name: "账户余额", display: `¥${balance.toFixed(2)}`, aside: true })
+  }
+  return {
+    windows,
+    auth,
+    balance: Number.isFinite(balance) ? balance : undefined,
+    checkinToken: token,
+    checkinStatus: checkin?.ok ? checkin.data ?? null : null,
+  }
 }
 
-function renewedPanelAuth(auth, renewed) {
-  return {
-    ...auth,
-    panelToken: renewed.accessToken,
-    refresh: renewed.refreshToken,
-    metadata: { ...auth?.metadata, panelToken: renewed.accessToken, refreshToken: renewed.refreshToken },
+// 自动签到：Magpie 读取账号用量约每 10 分钟一次，面板窗口里已取回签到状态，
+// 在可领取时顺手 POST 一次；空状态/名额满/已签到时不发请求。
+// 失败不阻塞用量读取，下轮用量读取时会再检查。
+async function autoClaimCheckin(panelBase, token, ua, status) {
+  const blocked = checkinBlock(status)
+  if (blocked) return
+  try {
+    await panelRequest(panelBase, "/app/checkin", {
+      method: "POST",
+      token,
+      ua,
+      signal: AbortSignal.timeout(3000),
+    })
+  } catch {
+    // 网络或面板错误：下次用量读取再试，不影响本次用量展示。
   }
 }
 
@@ -1202,10 +903,6 @@ function panelTokenOf(auth) {
   return auth?.panelToken ?? auth?.metadata?.panelToken ?? auth?.metadata?.accessToken ?? ""
 }
 
-function refreshTokenOf(auth) {
-  return auth?.refresh ?? auth?.metadata?.refreshToken ?? ""
-}
-
 function emailOf(auth) {
   return auth?.accountId ?? auth?.metadata?.email ?? undefined
 }
@@ -1218,22 +915,17 @@ export const _internal = {
   probeToolSupport,
   mapWithLimit,
   classifyCheckin,
+  checkinBlock,
   extractList,
   parseTokenInput,
   apiKeyOf,
   panelTokenOf,
-  refreshTokenOf,
   emailOf,
   panelBaseFrom,
   panelUrl,
-  refreshPanelSession,
   resolvePanelApiKey,
-  resolveGroupId,
-  rateLabel,
-  modelInBody,
-  stripModelMark,
-  listGroups,
-  ensureGroupKeys,
+  createPanelKey,
+  formatTokenAmount,
   resetProbeCache,
   ALLOWED_UA_TOKENS,
   UA_PRESETS,
@@ -1243,12 +935,13 @@ export const _internal = {
   requestUserAgent,
 }
 
-export const WindFlowPlugin = async (input, options) => {
-  // magpie 的配置目录：分组缓存放在那里，插件目录不能放（见 GROUPS_FILE 那段）。
+export const MinekuaiPlugin = async (input, options) => {
+  // magpie 的配置目录：缓存文件放在那里，不能写进插件目录。
   const magpieDir = String(input?.directory ?? input?.worktree ?? "").trim()
   const baseUrl = String(options?.baseUrl ?? BASE_URL).replace(/\/+$/, "")
-  // 面板地址默认跟着网关走（同一个主机的 /api/v1），也可以单独配。
-  const panelBase = options?.panelBaseUrl ?? panelBaseFrom(baseUrl)
+  // 麦块云控制台与网关不同主机；默认用官方控制台，也可单独配置。
+  const panelBase = options?.panelBaseUrl ??
+    (baseUrl === BASE_URL ? PANEL_SITE : panelBaseFrom(baseUrl))
   // Responses 可选预设 UA；Claude 请求沿用真实客户端发送的 UA。
   const userAgent = resolveUserAgent(options?.userAgent)
   // 供应商那一行的图标，缺了会显示默认黑图标。
@@ -1260,11 +953,10 @@ export const WindFlowPlugin = async (input, options) => {
     ? Math.min(options.repackQuantum, 60)
     : undefined
   const upstreamRecovery = options?.upstreamRecovery === true
-  const autoProvisionKeys = options?.autoProvisionKeys === true
+  const autoProvisionKeys = options?.autoProvisionKeys !== false
+  const autoCheckin = options?.autoCheckin !== false
   const probeToolCapabilities = options?.probeToolCapabilities === true
-  const groupStore = groupCacheStore(magpieDir, baseUrl)
   const turnLimits = createTurnLimitCache(magpieDir)
-  const groupRoutes = new Map()
 
   // 两种登录方式都读缓存，只有显式开启且费用允许时才发探测请求。
   async function applyToolSupport(models, ua) {
@@ -1284,7 +976,7 @@ export const WindFlowPlugin = async (input, options) => {
     config: async (cfg) => {
       cfg.provider ??= {}
       cfg.provider[PROVIDER] ??= {
-        name: "WindFlow",
+        name: "麦块云",
         npm: "@ai-sdk/openai", // OpenAI Responses
         api: baseUrl,
         models: Object.fromEntries(Object.entries(MODELS).map(([id, spec]) => [id, modelEntry(spec, id)])),
@@ -1299,61 +991,53 @@ export const WindFlowPlugin = async (input, options) => {
           // 点一下就能登录：起一个浏览器窗口让用户正常登录，
           // 插件用 CDP 把面板的会话令牌取回来。
           type: "oauth",
-          label: "WindFlow 浏览器登录（可自动签到）",
+          label: "麦块云浏览器登录（可自动签到；自动新建缺失的 API key）",
           authorize: () => browserAuthorize({ panelBase, userAgent, autoProvisionKeys }),
         },
         {
           type: "api",
-          label: "WindFlow API key",
+          label: "麦块云 API key",
           placeholder: "sk-…",
         },
         {
-          // 网页令牌方式：签到需要面板的 JWT，API key 干不了这事。
-          // 面板登录被 Turnstile 守着，只能让用户从浏览器里复制令牌。
+          // 网页令牌方式：签到需要控制台登录令牌，API key 干不了这事。
           type: "api",
-          label: "WindFlow 网页令牌（服务器/Docker 可用，无需浏览器，可自动签到）",
+          label: "麦块云网页令牌（服务器/Docker 可用，无需浏览器，可自动签到）",
           prompts: [
             {
               type: "password",
               key: "accessToken",
-              message: "网页 access_token",
-              placeholder: "localStorage 的 auth_token",
-            },
-            {
-              type: "password",
-              key: "refreshToken",
-              message: "refresh_token（可选，用于自动续期）",
-              placeholder: "localStorage 的 refresh_token",
+              message: "网页登录令牌",
+              placeholder: "localStorage 的 aivideo-auth（整段 JSON 或 token）",
             },
             {
               type: "password",
               key: "apiKey",
-              message: "API key（留空则自动选取）",
+              message: "API key（留空则自动新建）",
               placeholder: "sk-…",
             },
           ],
           async authorize(inputs) {
             const parsed = parseTokenInput(inputs?.accessToken)
             const accessToken = parsed.accessToken
-            const refreshToken = parsed.refreshToken || String(inputs?.refreshToken ?? "").trim()
             const explicitKey = String(inputs?.apiKey ?? "").trim()
             const ua = pickUserAgent(null, userAgent)
 
             if (!accessToken) {
-              return { type: "failed", error: "缺少 access_token" }
+              return { type: "failed", error: "缺少网页登录令牌" }
             }
 
-            // 先验一下令牌，顺便拿到账号邮箱。
+            // 先验一下令牌，顺便拿到账号标识。
             let email
             try {
-              const me = await panelRequest(panelBase, "/auth/me", { token: accessToken, ua })
-              if (!me.ok) {
+              const me = await panelRequest(panelBase, "/app/member/me", { token: accessToken, ua })
+              if (!panelSucceeded(me)) {
                 return {
                   type: "failed",
                   error: `网页令牌无效：${me.message ?? `HTTP ${me.status}`}`,
                 }
               }
-              email = me.data?.email ?? undefined
+              email = me.data?.email ?? me.data?.nickname ?? me.data?.phoneMasked ?? undefined
             } catch (err) {
               return { type: "failed", error: `无法访问面板：${String(err?.message ?? err)}` }
             }
@@ -1365,34 +1049,10 @@ export const WindFlowPlugin = async (input, options) => {
                 return {
                   type: "failed",
                   error: autoProvisionKeys
-                    ? "未能确认可用的 API key，请重试登录或使用面板中已绑定分组的 key"
-                    : "没有找到已绑定分组的 API key。请先在WindFlow面板创建并分配 API key，再重试网页令牌登录；如需插件自动创建/分配 key，请显式启用 autoProvisionKeys（可能会修改面板账号）。",
+                    ? "未能创建可用的 API key，请重试或在麦块云控制台手动创建密钥"
+                    : "麦块云的 API key 只在创建时显示一次，插件无法读取已有密钥。请在上面填写 API key，或在插件选项中启用 autoProvisionKeys 让插件新建一把密钥。",
                 }
               }
-            }
-
-            // 每个分组（渠道）各一把 key，这样模型清单能同时列出全部渠道。
-            let groupKeys = {}
-            let primaryGroup = 0
-            try {
-              const { groups, groupKeys: gk, keyGroups } = await ensureGroupKeys(
-                panelBase,
-                accessToken,
-                ua,
-                key,
-                autoProvisionKeys,
-              )
-              groupKeys = gk
-              primaryGroup = keyGroups[key] ?? 0
-              await writeGroupCache(groupStore, {
-                groups: Object.fromEntries(
-                  groups.map((g) => [String(g.id), { name: g.name, rate: g.rate, source: g.source }]),
-                ),
-                models: {},
-                primary: primaryGroup,
-              })
-            } catch {
-              // 拿不到分组就不分组
             }
 
             return {
@@ -1402,159 +1062,64 @@ export const WindFlowPlugin = async (input, options) => {
               metadata: {
                 email,
                 accessToken,
-                refreshToken,
-                groupKeys,
-                primaryGroup,
               },
             }
           },
         },
       ],
-      // 网关额度。
-      //
-      // 网关有两种形态，都认：
-      //   新：{ balance, remaining, unit, mode, planName, daily_usage, usage }
-      //   旧：{ quota: { limit, used, remaining, unit }, usage }
-      //
-      // 钱包制（mode=unrestricted）没有额度上限，所以「额度」窗口只在网关
-      // 真的报了上限时才有；平时给的是「余额」（预付钱包的读数）。
-      //
-      // 顶层 balance 是关键：magpie 把它记进 balance-history.json，账号卡片
-      // 据此画「余额走势」曲线和「每天用掉多少」。
+      // 账号余额与用量窗口：余额和 Token 来自麦块云控制台。
+      // 顶层 balance 由 magpie 记入 balance-history.json，用来画余额走势。
       async usage(getAuth) {
         const auth = await getAuth()
-        const key = apiKeyOf(auth)
-        if (!key) return { error: "没有登录", windows: [] }
+        if (!apiKeyOf(auth)) return { error: "没有登录", windows: [] }
         const ua = pickUserAgent(null, userAgent)
         try {
-          const res = await fetch(`${baseUrl}/usage`, {
-            headers: { authorization: `Bearer ${key}`, "user-agent": ua },
-            signal: AbortSignal.timeout(15000),
-          })
-          if (!res.ok) return { error: `WindFlow answered ${res.status}`, windows: [] }
-          const u = await res.json()
-
-          const quota = u?.quota ?? {}
-          const unit =
-            typeof u?.unit === "string"
-              ? u.unit
-              : typeof quota.unit === "string"
-                ? quota.unit
-                : "USD"
-          const balance = Number(u?.balance ?? quota.remaining)
-          const remaining = Number(u?.remaining ?? quota.remaining)
-          const limit = Number(quota.limit)
-          const used = Number(quota.used)
-
-          const today = u?.usage?.today ?? {}
-          const requests = Number(today.requests)
-          const tokens = Number(today.total_tokens)
-
-          // 各天的花费。网关的 usage.total 是它们的和；拿不到就按天累加。
-          const days = Array.isArray(u?.daily_usage) ? u.daily_usage : []
-          const sumDays = () =>
-            days.reduce((a, d) => a + Number(d?.actual_cost ?? d?.cost ?? 0) || 0, 0)
-          const totalUsage = u?.usage?.total ?? {}
-          let spent = Number(totalUsage.actual_cost ?? totalUsage.cost)
-          if (!Number.isFinite(spent)) spent = sumDays()
-          let todayCost = Number(today.actual_cost ?? today.cost)
-          if (!Number.isFinite(todayCost)) todayCost = sumDays()
-
-          const windows = []
-
-          // 1) 额度：已用 / 总量 + 进度条
-          //
-          //    网关报了上限就用它的（限额的 key）。钱包制没有上限，就用
-          //    「累计消费 / 累计获得」——累计获得 = 现在的余额 + 累计消费。
-          //    这样窗口的「剩余」正好等于钱包余额，magpie 画出的那条曲线
-          //    就是余额走势。
-          if (Number.isFinite(limit) && limit > 0 && Number.isFinite(used)) {
-            const pct = (used / limit) * 100
-            windows.push({
-              name: "额度",
-              used: pct,
-              amount: used,
-              limit,
-              unit,
-              display: `${used.toFixed(2)} / ${limit.toFixed(2)} ${unit} · 剩余 ${(100 - pct).toFixed(1)}%`,
-            })
-          } else if (Number.isFinite(spent) && Number.isFinite(balance) && spent + balance > 0) {
-            const granted = balance + spent
-            const pct = (spent / granted) * 100
-            windows.push({
-              name: "额度",
-              used: pct,
-              amount: spent,
-              limit: granted,
-              unit,
-              display: `${spent.toFixed(2)} / ${granted.toFixed(2)} ${unit} · 剩余 ${(100 - pct).toFixed(1)}%`,
-            })
+          const panel = await readPanelUsageWindows(
+            input,
+            auth,
+            panelBase,
+            ua,
+            AbortSignal.timeout(3000),
+          )
+          if (autoCheckin && panel.checkinToken && panel.checkinStatus) {
+            await autoClaimCheckin(panelBase, panel.checkinToken, ua, panel.checkinStatus)
           }
-
-          // 3) 今日消费
-          if (Number.isFinite(todayCost) && todayCost > 0) {
-            const bits = [`${todayCost.toFixed(2)} ${unit}`]
-            if (Number.isFinite(requests) && requests > 0) bits.push(`${requests} 次请求`)
-            if (Number.isFinite(tokens) && tokens > 0) bits.push(`${tokens} tokens`)
-            windows.push({ name: "今日消费", display: bits.join(" · "), aside: true })
-          }
-
-          // 面板读取与续期共用 3 秒，不能拖过宿主的用量查询上限。
-          const panelSignal = AbortSignal.timeout(3000)
-          const panel = await readPanelUsageWindows(input, auth, panelBase, ua, panelSignal)
-          windows.push(...panel.windows)
-
-          const out = { plan: u?.planName ?? u?.mode ?? null, windows }
-
-          // 顶层余额：magpie 记历史，账号卡片据此画走势图
-          const shown = Number.isFinite(balance) ? balance : remaining
-          if (Number.isFinite(shown)) out.balance = `${shown.toFixed(2)} ${unit}`
+          const out = { windows: panel.windows }
+          if (Number.isFinite(panel.balance)) out.balance = `${panel.balance.toFixed(2)} CNY`
           return out
         } catch (err) {
           return { error: String(err?.message ?? err), windows: [] }
         }
       },
-      // 每日签到：面板的 /user/checkin，用网页会话令牌鉴权。
+      // 每日签到：麦块云控制台的 /app/checkin，用网页会话令牌鉴权。
       async checkin(getAuth) {
         const auth = await getAuth()
         if (!apiKeyOf(auth)) return { outcome: "failed", message: "账号未登录" }
 
         const ua = pickUserAgent(null, userAgent)
-        let token = String(panelTokenOf(auth) ?? "").trim()
+        const token = String(panelTokenOf(auth) ?? "").trim()
         if (!token) {
           return {
             outcome: "ineligible",
             message:
-              "该账号没有网页会话令牌，无法自动签到。请用「WindFlow 浏览器登录」或「网页令牌」方式登录。",
+              "该账号没有网页会话令牌，无法自动签到。请用「麦块云浏览器登录」或「麦块云网页令牌」方式登录。",
           }
         }
 
         let state
         try {
-          state = await panelRequest(panelBase, "/user/checkin", { token, ua })
+          state = await panelRequest(panelBase, "/app/checkin", { token, ua })
         } catch (err) {
           return { outcome: "failed", message: `无法访问面板：${String(err?.message ?? err)}` }
         }
 
-        // 会话过期：拿 refresh_token 换一张新的，再试一次。
         if (state.status === 401) {
-          const renewed = await refreshPanelSession(panelBase, refreshTokenOf(auth), ua)
-          if (!renewed) {
-            return {
-              outcome: "failed",
-              message: "网页会话已过期，请重新登录（magpie plugin login windflow）",
-            }
-          }
-          token = renewed.accessToken
-          await persistPanelSession(input, auth, renewed)
-          try {
-            state = await panelRequest(panelBase, "/user/checkin", { token, ua })
-          } catch (err) {
-            return { outcome: "failed", message: `无法访问面板：${String(err?.message ?? err)}` }
+          return {
+            outcome: "failed",
+            message: "网页会话已过期，请重新登录（magpie plugin login minekuai）",
           }
         }
-
-        if (!state.ok) {
+        if (!panelSucceeded(state)) {
           return {
             outcome: "failed",
             message: `读取签到状态失败：${state.message ?? `HTTP ${state.status}`}`,
@@ -1562,56 +1127,44 @@ export const WindFlowPlugin = async (input, options) => {
         }
 
         const status = state.data ?? {}
-        if (status.enabled === false) {
-          return { outcome: "inactive", message: "站点当前没有开启每日签到活动" }
-        }
-        if (status.checked_in === true) {
-          return { outcome: "done", message: "今天已签到" }
-        }
+        const blocked = checkinBlock(status)
+        if (blocked) return blocked
 
         // 领取
         let claim
         try {
-          claim = await panelRequest(panelBase, "/user/checkin", { method: "POST", token, ua })
+          claim = await panelRequest(panelBase, "/app/checkin", { method: "POST", token, ua })
         } catch (err) {
           return { outcome: "failed", message: `签到失败：${String(err?.message ?? err)}` }
         }
 
         if (panelSucceeded(claim)) {
-          const amount = claim.data?.amount ?? status.amount
+          const result = claim.data ?? {}
+          if (result.checkedIn === false && result.capReached === true) {
+            return { outcome: "failed", message: "鱼币余额已达上限，本次没有签到" }
+          }
+          const amount = result.awarded ?? status.awardable
+          const tokens = Number(result.tokens)
           return {
             outcome: "claimed",
             credit: typeof amount === "number" ? amount : undefined,
-            message: `签到成功，获得 ${typeof amount === "number" ? amount : 0} 余额`,
+            message:
+              `签到成功，获得 ${typeof amount === "number" ? amount : 0} 鱼币` +
+              (Number.isFinite(tokens) && tokens > 0 ? `，另得 ${formatTokenAmount(tokens)} Token` : ""),
           }
         }
-        if (claim.reason === "CHECKIN_ALREADY_CLAIMED") {
+        if (claim.reason === "already_checked_in") {
           return { outcome: "done", message: "今天已经签过到了" }
+        }
+        if (claim.reason === "checkin_ip_limit") {
+          return { outcome: "inactive", message: "今日名额已满，请明天再来" }
         }
         return {
           outcome: "failed",
           message: `签到失败：${claim.message ?? `HTTP ${claim.status}`}`,
         }
       },
-      // magpie 自己的钩子：账号的会话快过期时由 magpie 调，续期后写回账号。
-      // 面板令牌过期不影响网关请求，但签到要用，所以两者都要保住。
-      refreshLead: 5 * 60 * 1000,
-      async refresh(auth) {
-        const refreshToken = refreshTokenOf(auth)
-        if (!refreshToken) return {}
-        const renewed = await refreshPanelSession(
-          panelBase,
-          refreshToken,
-          pickUserAgent(null, userAgent),
-        )
-        if (!renewed) return {}
-        return {
-          access: apiKeyOf(auth),
-          refresh: renewed.refreshToken,
-          expires: renewed.expiresAt,
-          panelToken: renewed.accessToken,
-        }
-      },
+
       async loader(getAuth) {
         const auth = await getAuth()
         const key = apiKeyOf(auth)
@@ -1627,8 +1180,7 @@ export const WindFlowPlugin = async (input, options) => {
                 headers.set("authorization", `Bearer ${key}`)
               }
             } else {
-              headers.delete("authorization")
-              headers.delete("x-api-key")
+              // 其他地址：不注入插件自己的 key，但保留调用方已经自带的凭据。
             }
 
             let claudeRequest = false
@@ -1660,29 +1212,6 @@ export const WindFlowPlugin = async (input, options) => {
               const sourceBody = body
               const text = typeof sourceBody === "string" ? sourceBody : new TextDecoder().decode(sourceBody)
               let normalized = normalizeResponsesBody(text, { historyPacking: false })
-
-              const marked = modelInBody(text)
-              if (marked) normalized = stripModelMark(normalized, marked.raw)
-              if (credentialAllowed) {
-                const currentAuth = await getAuth()
-                const routing = groupRoutes.get(apiKeyOf(currentAuth)) ?? currentAuth?.metadata ?? {}
-                try {
-                  const parsed = JSON.parse(normalized)
-                  const group = marked?.group ?? routing.modelGroups?.[parsed?.model]
-                  const groupKey = routing.groupKeys?.[group]
-                  if (group && !groupKey) {
-                    return Response.json({ error: { code: "group_key_unavailable", message: "The API key for this WindFlow model group is unavailable. Refresh the model list or sign in again." } }, { status: 503 })
-                  }
-                  if (groupKey) {
-                    if (headers.has("x-api-key")) headers.set("x-api-key", groupKey)
-                    if (headers.has("authorization")) headers.set("authorization", `Bearer ${groupKey}`)
-                  }
-                  if (parsed && typeof parsed === "object" && isClaudeModel(parsed.model)) {
-                    const identified = withClaudeCodeIdentity(parsed)
-                    if (identified !== parsed) normalized = JSON.stringify(identified)
-                  }
-                } catch {}
-              }
 
               originalText = normalized
               encode = typeof sourceBody === "string" ? value => value
@@ -1870,95 +1399,19 @@ export const WindFlowPlugin = async (input, options) => {
         const ua = pickUserAgent(null, userAgent)
         const token = String(panelTokenOf(auth) ?? "").trim()
 
-        // 有面板会话：只用现有 key 列分组模型，刷新不向面板写入 key。
-        // 模型 ID 保持上游原名，分组路由单独记在账号元数据里。
+        // 控制台模型清单提供上下文长度、输出上限和能力标签。
+        const meta = new Map()
         if (token) {
           try {
-              const { groups, groupKeys, keyGroups } = await collectGroupKeys(panelBase, token, ua, key)
-            if (Object.keys(groupKeys).length) {
-              const savedPrimary = Number(auth?.metadata?.primaryGroup ?? 0)
-              const primary = savedPrimary && (!groupKeys[savedPrimary] || groupKeys[savedPrimary] === key)
-                ? savedPrimary
-                : keyGroups[key] ?? 0
-              // 先把分组本身放进缓存并落盘：没有面板会话的账号只等这一份。
-              const groupCache = {
-                groups: Object.fromEntries(
-                  groups.map((g) => [String(g.id), { name: g.name, rate: g.rate, source: g.source }]),
-                ),
-                models: {},
-                primary,
+            const res = await panelRequest(panelBase, "/app/llm/models", { token, ua })
+            if (panelSucceeded(res)) {
+              for (const row of extractList(res.data)) {
+                if (row?.code) meta.set(String(row.code), row)
               }
-              await writeGroupCache(groupStore, groupCache)
-              const out = {}
-              const toolProbes = []
-              const modelGroup = new Map()
-
-              // 有些分组从「专属余额」里扣钱，账号没有那笔余额就列了也是 503。
-              // 渠道照列，但在名字里标出来，免得以为是自己配错了。
-              const balances = await readPanelBalances(panelBase, token, ua)
-
-              // 同样的倍率出现多次时，名字里带上分组名，免得看不出是哪条渠道。
-              const rateSeen = new Map()
-              for (const g of groups) {
-                const label = rateLabel(g.rate)
-                rateSeen.set(label, (rateSeen.get(label) ?? 0) + 1)
-              }
-
-              const orderedGroups = [...groups].sort((a, b) =>
-                Number(groupUsable(b, balances)) - Number(groupUsable(a, balances)) ||
-                Number(b.id === primary) - Number(a.id === primary))
-              for (const g of orderedGroups) {
-                const gkey = groupKeys[g.id]
-                if (!gkey) continue
-                const rows = await listModelsForKey(baseUrl, gkey, ua)
-                for (const row of rows) {
-                  const id = row?.id
-                  if (!id || id.startsWith("gpt-image") || Object.hasOwn(out, id)) continue
-                  const spec = MODELS[id] ?? CLAUDE_OPUS_MODELS[id]
-                  const label = rateLabel(g.rate)
-                  const entryId = id
-                  const name =
-                    `${modelDisplayName(id, row.display_name)} · ${label}` +
-                    (rateSeen.get(label) > 1 && g.name ? `（${g.name}）` : "") +
-                    (groupUsable(g, balances) ? "" : "（余额不足）")
-                  const entry = wireEntry(
-                    spec
-                      ? modelEntry(spec, id)
-                      : {
-                          id,
-                          name: row.display_name ?? id,
-                          limit: liveModelLimit(id),
-                          reasoning: false,
-                          tool_call: true,
-                          modalities: { input: ["text"] },
-                        },
-                    { apiId: entryId, baseUrl, name, rate: g.rate, reasoning: spec !== undefined },
-                  )
-                  out[entryId] = entry
-                  toolProbes.push({ entry, key: gkey, group: g })
-                  if (!modelGroup.has(id)) modelGroup.set(id, g.id)
-                }
-              }
-
-              // 分组信息放进缓存：没有面板会话的账号靠它标出倍率。
-              await writeGroupCache(groupStore, { ...groupCache, models: Object.fromEntries(modelGroup) })
-
-              // 各分组可能连接不同上游，同名模型也必须用各自的 key 探测。
-              await applyToolSupport(toolProbes, ua)
-
-              const modelGroups = Object.fromEntries(modelGroup)
-              groupRoutes.set(key, { groupKeys, modelGroups })
-              await saveGroupKeys(input, auth, groupKeys, primary, modelGroups)
-              return out
             }
-          } catch {
-            // 拿不到分组就退回原来那条路
-          }
+          } catch {}
         }
 
-        // 没有面板会话的账号：它只有一把 key，只能用自己那把 key 能服务的模型，
-        // 但分组的名字和倍率是站点级的，从缓存里取，名字照样带倍率。
-        const cache = await readGroupCache(groupStore)
         let data
         try {
           const res = await fetch(`${baseUrl}/models`, {
@@ -1978,32 +1431,50 @@ export const WindFlowPlugin = async (input, options) => {
         for (const row of data) {
           const id = row?.id
           if (!id || id.startsWith("gpt-image")) continue
+          const panelRow = meta.get(id)
           const spec = MODELS[id] ?? CLAUDE_OPUS_MODELS[id]
-          const groupId = cache?.models?.[id] ?? cache?.primary
-          const group = groupId ? cache?.groups?.[String(groupId)] : null
-          const label = group ? rateLabel(group.rate) : ""
-          const name = group
-            ? `${modelDisplayName(id, row.display_name)} · ${label}`
-            : modelDisplayName(id, row.display_name)
+          const context = Number(panelRow?.contextWindow ?? panelRow?.maxInputTokens)
+          const output = Number(panelRow?.maxOutput)
+          const capabilities = Array.isArray(panelRow?.capabilities)
+            ? panelRow.capabilities.map(String)
+            : []
+          const capabilitiesKnown = capabilities.length > 0
+          const reasoning = spec ? true : capabilities.includes("reasoning")
+          const toolCall = capabilitiesKnown
+            ? capabilities.includes("tools") || capabilities.includes("function_calling")
+            : true
+          const name = modelDisplayName(id, panelRow?.name ?? row.display_name ?? row.name)
           const entry = wireEntry(
             spec
               ? modelEntry(spec, id)
               : {
                   id,
-                  name: row.display_name ?? id,
-                  limit: liveModelLimit(id),
-                  reasoning: false,
-                  tool_call: true,
+                  name,
+                  limit: {
+                    context: Number.isFinite(context) && context > 0
+                      ? context
+                      : liveModelLimit(id).context,
+                    output: Number.isFinite(output) && output > 0
+                      ? output
+                      : liveModelLimit(id).output,
+                  },
+                  reasoning,
+                  tool_call: toolCall,
                   modalities: { input: ["text"] },
+                  variants: reasoning ? { low: {}, medium: {}, high: {} } : {},
                 },
-            { apiId: id, baseUrl, name, rate: group?.rate, reasoning: spec !== undefined },
+            { apiId: id, baseUrl, name, reasoning },
           )
+          if (!toolCall) {
+            entry.tool_call = false
+            entry.capabilities.toolcall = false
+          } else if (!capabilitiesKnown) {
+            toolProbes.push({ entry, key, group: null })
+          }
           out[id] = entry
-          toolProbes.push({ entry, key, group })
         }
 
         await applyToolSupport(toolProbes, ua)
-
         return out
       },
     },

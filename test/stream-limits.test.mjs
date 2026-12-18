@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { WindFlowPlugin } from "../index.mjs"
+import { MinekuaiPlugin } from "../index.mjs"
 import { inspectStreamTurnLimit } from "../stream-limits.mjs"
 
 const encoder = new TextEncoder()
@@ -21,7 +21,7 @@ async function withFetch(transport, check) {
 }
 
 async function client(options = {}) {
-  const plugin = await WindFlowPlugin({ client: {} }, options)
+  const plugin = await MinekuaiPlugin({ client: {} }, options)
   return await plugin.auth.loader(async () => ({ type: "api", key: "sk-stream" }))
 }
 
@@ -33,7 +33,7 @@ function send(loader, turns = 21, stream = true) {
       if (turn < turns) input.push({ role: "assistant", content: `Answer ${turn}` })
     }
   }
-  return loader.fetch("https://boongle-ai.bond/v1/responses", {
+  return loader.fetch("https://ai-api.minekuai.cn/v1/responses", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "gpt-6.1-sol", input, stream }),
   })
@@ -148,7 +148,7 @@ test("后续块中的限轮错误也会被观察，不重新发送已经开始�
 test.each([false, true])("工具拒绝帧按原字节转发并更新下一次模型清单，预读=%s", async peek => {
   const auth = { type: "api", key: `stream-fixture-${peek}` }
   const model = "gpt-learn-sse"
-  const plugin = await WindFlowPlugin({}, { upstreamRecovery: peek })
+  const plugin = await MinekuaiPlugin({}, { upstreamRecovery: peek })
   const loader = await plugin.auth.loader(async () => auth)
   const error = event("response.failed", { response: { status: "failed", error: {
     message: "This account only supports Chat Completions",
@@ -167,7 +167,7 @@ test.each([false, true])("工具拒绝帧按原字节转发并更新下一次模
       } }))
     }
     for (const raw of streams) {
-      const res = await loader.fetch("https://boongle-ai.bond/v1/responses", {
+      const res = await loader.fetch("https://ai-api.minekuai.cn/v1/responses", {
         method: "POST", body: JSON.stringify({ model, stream: true, input: "hi", tools: [{ type: "function", name: "test" }] }),
       })
       expect(await res.text()).toBe(raw)

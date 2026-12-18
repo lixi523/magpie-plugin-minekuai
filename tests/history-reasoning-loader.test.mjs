@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
 import legacyInput from "./fixtures/history-archive.json"
-import { WindFlowPlugin } from "../index.mjs"
+import { MinekuaiPlugin } from "../index.mjs"
 import { CURRENT_REQUEST_HEADER } from "../history.mjs"
 
-const base = "https://boongle-ai.bond/v1"
+const base = "https://ai-api.minekuai.cn/v1"
 const sse = (type, response) => `event: ${type}\ndata: ${JSON.stringify({ type, response })}\n\n`
 const success = sse("response.completed", { id: "accepted", status: "completed", output: [] })
 const limit = { code: "session_turn_limit_exceeded", message: "This conversation has reached 20 turns." }
@@ -21,7 +21,7 @@ async function withTransport(transport, check) {
 }
 
 async function client(options) {
-  const plugin = await WindFlowPlugin({ client: {} }, options)
+  const plugin = await MinekuaiPlugin({ client: {} }, options)
   return plugin.auth.loader(async () => ({ type: "api", key: "sk-reasoning-fixture" }))
 }
 

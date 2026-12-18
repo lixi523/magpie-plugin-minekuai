@@ -1,4 +1,4 @@
-# WindFlow网关 (https://boongle-ai.bond)
+# 麦块云网关 (https://ai-api.minekuai.cn)
 # OpenAI Responses 兼容：工具调用 / 推理 effort / 流式均可用。
 # 注意：
 #  - 网关拒绝 previous_response_id（store 链路），必须 statefulResponses: false 全量回放。
@@ -6,15 +6,15 @@
 #    （omp/ pi/ opencode/ claude-cli/ cline/ cursor/ …），其余 403 client_not_allowed。
 #    版本号不参与校验，所以写死当前版本即可；换客户端身份就改这一行，例如
 #    User-Agent: "claude-cli/2.1.327 (external, cli)"
-#  - 密钥放在 ~/.omp/agent/.env 的 WINDFLOW_API_KEY（此处的值是环境变量名）。
+#  - 密钥放在 ~/.omp/agent/.env 的 MINEKUAI_API_KEY（此处的值是环境变量名）。
 #  - contextWindow/maxTokens 已按上游模型目录（https://models.dev/api.json，2026-11-20）同步。
-#    WindFlow这把 Key 的 Codex 清单另报 Sol 默认 500000、最大 872000；客户端仍按模型规格配置。
+#    麦块云这把 Key 的 Codex 清单另报 Sol 默认 500000、最大 872000；客户端仍按模型规格配置。
 #    gpt-6 沿用 gpt-6-astra 别名规格；目录未收录的 codex-auto-review 保留 128000/32768 兜底。
 providers:
-   windflow:
-      baseUrl: https://boongle-ai.bond/v1
+   minekuai:
+      baseUrl: https://ai-api.minekuai.cn/v1
       api: openai-responses
-      apiKey: WINDFLOW_API_KEY
+      apiKey: MINEKUAI_API_KEY
       headers:
          User-Agent: "omp/18.22.2"
       compat:

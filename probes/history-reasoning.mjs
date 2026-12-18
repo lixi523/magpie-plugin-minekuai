@@ -1,4 +1,4 @@
-// 显式真实接口验证：WINDFLOW_API_KEY=... bun probes/history-reasoning.mjs
+// 显式真实接口验证：MINEKUAI_API_KEY=... bun probes/history-reasoning.mjs
 // 最多 4 次请求，每次 60 秒、512 输出 token；仅生成合成历史，不读取本机会话。
 import { strict as assert } from "node:assert"
 import { randomUUID } from "node:crypto"
@@ -6,12 +6,12 @@ import { pathToFileURL } from "node:url"
 import legacyInput from "../tests/fixtures/history-archive.json" with { type: "json" }
 import { CURRENT_REQUEST_HEADER, packResponsesHistory } from "../history.mjs"
 
-const key = process.env.WINDFLOW_API_KEY
-if (!key) throw new Error("Set WINDFLOW_API_KEY to explicitly enable the live probe")
-const entry = process.env.WINDFLOW_PLUGIN_ENTRY
-const { WindFlowPlugin } = await import(entry ? pathToFileURL(entry).href : "../index.mjs")
-const model = process.env.WINDFLOW_MODEL || "gpt-6.1-sol"
-const plugin = await WindFlowPlugin({ client: {} }, { historyPacking: false, upstreamRecovery: false })
+const key = process.env.MINEKUAI_API_KEY
+if (!key) throw new Error("Set MINEKUAI_API_KEY to explicitly enable the live probe")
+const entry = process.env.MINEKUAI_PLUGIN_ENTRY
+const { MinekuaiPlugin } = await import(entry ? pathToFileURL(entry).href : "../index.mjs")
+const model = process.env.MINEKUAI_MODEL || "gpt-6.1-sol"
+const plugin = await MinekuaiPlugin({ client: {} }, { historyPacking: false, upstreamRecovery: false })
 const loader = await plugin.auth.loader(async () => ({ type: "api", key }))
 const tool = { type: "function", name: "calc", description: "Add two numbers", strict: true,
   parameters: { type: "object", properties: { a: { type: "number" }, b: { type: "number" } },

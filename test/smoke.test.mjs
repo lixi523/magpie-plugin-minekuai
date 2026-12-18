@@ -9,10 +9,10 @@ function smoke(status, { streamFailed = false, fallbackFailed = false } = {}) {
   ], {
     env: {
       ...process.env,
-      WINDFLOW_API_KEY: "sk-mocked-smoke-test",
-      WINDFLOW_SMOKE_TEST_STATUS: String(status),
-      WINDFLOW_SMOKE_TEST_STREAM_FAILED: streamFailed ? "1" : "",
-      WINDFLOW_SMOKE_TEST_FALLBACK_FAILED: fallbackFailed ? "1" : "",
+      MINEKUAI_API_KEY: "sk-mocked-smoke-test",
+      MINEKUAI_SMOKE_TEST_STATUS: String(status),
+      MINEKUAI_SMOKE_TEST_STREAM_FAILED: streamFailed ? "1" : "",
+      MINEKUAI_SMOKE_TEST_FALLBACK_FAILED: fallbackFailed ? "1" : "",
     },
     encoding: "utf8",
     timeout: 10000,

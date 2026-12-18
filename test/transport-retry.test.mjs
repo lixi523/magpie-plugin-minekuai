@@ -1,13 +1,13 @@
 // 宿主把连接级失败折成一句 reqwest 措辞回给插件；这类失败发生在响应头之前，
 // 客户端一个字节都没收到，默认重发一次。移植自 PR #12 的 743da22。
 import { expect, test } from "bun:test"
-import { WindFlowPlugin } from "../index.mjs"
+import { MinekuaiPlugin } from "../index.mjs"
 
-const url = "https://boongle-ai.bond/v1/responses"
+const url = "https://ai-api.minekuai.cn/v1/responses"
 const body = JSON.stringify({ model: "gpt-6.3-astra", input: "ping", max_output_tokens: 16 })
 
 async function loader(options = {}) {
-  const plugin = await WindFlowPlugin({ client: {} }, options)
+  const plugin = await MinekuaiPlugin({ client: {} }, options)
   return plugin.auth.loader(async () => ({ type: "api", key: "fixture-key" }))
 }
 
@@ -28,7 +28,7 @@ function resetError(code) {
 
 function hostWordingError() {
   return new Error(
-    "error sending request for url (https://boongle-ai.bond/v1/responses): " +
+    "error sending request for url (https://ai-api.minekuai.cn/v1/responses): " +
     "client error (SendRequest): connection error: connection reset by peer",
   )
 }

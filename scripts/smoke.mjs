@@ -1,22 +1,22 @@
-// 真网关冒烟测试：模拟 magpie 宿主调用插件钩子，打到 boongle-ai.bond。
-// 用法：WINDFLOW_API_KEY=sk-... bun run scripts/smoke.mjs
+// 真网关冒烟测试：模拟 magpie 宿主调用插件钩子，打到 ai-api.minekuai.cn。
+// 用法：MINEKUAI_API_KEY=sk-... bun run scripts/smoke.mjs
 //
 // 模型不写死：网关的账号池会变（今天能用的模型明天可能就不在池子里了），
 // 所以先拉实时清单，再挑一个当前可用的模型来测。
-import { WindFlowPlugin } from "../index.mjs"
+import { MinekuaiPlugin } from "../index.mjs"
 
-const KEY = process.env.WINDFLOW_API_KEY
+const KEY = process.env.MINEKUAI_API_KEY
 if (!KEY) {
-  console.error("缺少 WINDFLOW_API_KEY")
+  console.error("缺少 MINEKUAI_API_KEY")
   process.exit(2)
 }
-const BASE = "https://boongle-ai.bond/v1"
+const BASE = "https://ai-api.minekuai.cn/v1"
 
-const hooks = await WindFlowPlugin({ client: {} }, {})
+const hooks = await MinekuaiPlugin({ client: {} }, {})
 
 const cfg = {}
 await hooks.config(cfg)
-const provider = cfg.provider.windflow
+const provider = cfg.provider.minekuai
 console.log("provider:", provider.name, provider.npm, provider.api)
 console.log("静态兜底清单:", Object.keys(provider.models).length, "个")
 
@@ -78,7 +78,7 @@ console.log("tool request status:", res.status, "| reply head:", text.slice(0, 2
 if (!ok(res.status)) failed = true
 
 // UA 预设：选了 claude 就用 Claude Code 的真实 UA
-const claudeHooks = await WindFlowPlugin({ client: {} }, { userAgent: "claude" })
+const claudeHooks = await MinekuaiPlugin({ client: {} }, { userAgent: "claude" })
 const claudeLoader = await claudeHooks.auth.loader(async () => ({ type: "api", key: KEY }))
 const claudeRes = await claudeLoader.fetch(`${BASE}/responses`, {
   method: "POST",
@@ -91,7 +91,7 @@ await claudeRes.text()
 
 // UA 被网关拒绝时（选了一个不在白名单的字符串），应回退到默认 UA 再试一次：
 // 回退后的请求也必须成功。
-const badHooks = await WindFlowPlugin({ client: {} }, { userAgent: "zzz/9.9.9" })
+const badHooks = await MinekuaiPlugin({ client: {} }, { userAgent: "zzz/9.9.9" })
 const badLoader = await badHooks.auth.loader(async () => ({ type: "api", key: KEY }))
 const badRes = await badLoader.fetch(`${BASE}/responses`, {
   method: "POST",

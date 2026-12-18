@@ -7,18 +7,18 @@ import {
   TURN_LIMIT_CACHE_FILE, TURN_LIMIT_TTL_MS,
 } from "../turn-limits.mjs"
 
-const base = "https://boongle-ai.bond/v1"
+const base = "https://ai-api.minekuai.cn/v1"
 const scope = turnLimitScope(base, "sk-unit-primary", "gpt-6.1-sol")
 const rejection = message => ({ error: { code: "session_turn_limit_exceeded", message } })
 
 async function withDirectory(check) {
-  const directory = await mkdtemp(join(tmpdir(), "windflow-turn-limits-"))
+  const directory = await mkdtemp(join(tmpdir(), "minekuai-turn-limits-"))
   try {
     await check(directory)
   } finally {
     const target = await realpath(directory)
     const within = relative(await realpath(tmpdir()), target)
-    if (isAbsolute(within) || within.startsWith("..") || !within.startsWith("windflow-turn-limits-")) {
+    if (isAbsolute(within) || within.startsWith("..") || !within.startsWith("minekuai-turn-limits-")) {
       throw new Error("Refusing to remove a fixture outside the test directory")
     }
     await rm(target, { recursive: true, force: true })

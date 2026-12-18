@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"D:/Projects/magpie-plugin-windflow/scripts/codex-handoff.mjs\" magpie --all-projects",
+            "command": "node "D:/Projects/magpie-plugin-minekuai/scripts/codex-handoff.mjs" magpie --all-projects",
             "timeout": 120
           }
         ]
